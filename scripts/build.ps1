@@ -5,6 +5,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'common.ps1')
 $dist = Join-Path $root 'dist'
 $publish = Join-Path $dist 'app'
 
@@ -17,20 +18,11 @@ if (Test-Path (Join-Path $cargoBin 'cargo.exe')) {
 # once here so a published build always points at the repository that produced
 # it, and the verification step below refuses to ship without it.
 if ([string]::IsNullOrEmpty($Repository)) {
-    $gh = Get-Command gh.exe -ErrorAction SilentlyContinue
-    if (-not $gh) {
-        $candidates = @(
-            (Join-Path $env:ProgramFiles 'GitHub CLI\gh.exe'),
-            (Join-Path $env:LOCALAPPDATA 'Programs\GitHub CLI\gh.exe')
-        )
-        foreach ($candidate in $candidates) {
-            if (Test-Path $candidate) { $gh = Get-Item $candidate; break }
-        }
-    }
+    $gh = Find-GitHubCli
     if ($gh) {
-        $resolved = (& $gh.Source repo view --json nameWithOwner -q .nameWithOwner 2>$null)
-        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($resolved)) {
-            $Repository = $resolved.Trim()
+        $resolved = Get-GitHubRepositorySlug $gh
+        if ($resolved) {
+            $Repository = $resolved
         }
     }
 }
@@ -44,27 +36,31 @@ Write-Host "Release channel: $Repository"
 Write-Host 'Building Rust core (release)'
 Push-Location $root
 try {
-    cargo build --release
-    if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+    $exit = Invoke-Native -FilePath 'cargo' -Arguments @('build', '--release')
+    if ($exit -ne 0) { throw 'cargo build failed' }
 } finally {
     Pop-Location
 }
 
 Write-Host 'Verifying release configuration'
-& (Join-Path $root 'target/release/xtask.exe') verify-config --require-repository
-if ($LASTEXITCODE -ne 0) { throw 'release configuration is invalid' }
+$exit = Invoke-Native -FilePath (Join-Path $root 'target/release/xtask.exe') -Arguments @('verify-config', '--require-repository')
+if ($exit -ne 0) { throw 'release configuration is invalid' }
 
 Write-Host 'Publishing desktop application'
 if (Test-Path $publish) { Remove-Item -Recurse -Force $publish }
-dotnet publish (Join-Path $root 'desktop/src/Watermelon.Desktop/Watermelon.Desktop.csproj') `
-    -c Release `
-    -r win-x64 `
-    --self-contained true `
-    -p:PublishSingleFile=true `
-    -p:IncludeNativeLibrariesForSelfExtract=true `
-    -p:DebugType=none `
-    -o $publish
-if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed' }
+$publishArguments = @(
+    'publish',
+    (Join-Path $root 'desktop/src/Watermelon.Desktop/Watermelon.Desktop.csproj'),
+    '-c', 'Release',
+    '-r', 'win-x64',
+    '--self-contained', 'true',
+    '-p:PublishSingleFile=true',
+    '-p:IncludeNativeLibrariesForSelfExtract=true',
+    '-p:DebugType=none',
+    '-o', $publish
+)
+$exit = Invoke-Native -FilePath 'dotnet' -Arguments $publishArguments
+if ($exit -ne 0) { throw 'dotnet publish failed' }
 
 Write-Host 'Copying core binaries'
 Copy-Item (Join-Path $root 'target/release/watermelon-daemon.exe') $publish -Force
@@ -99,8 +95,8 @@ if (-not $SkipInstaller) {
     }
     Write-Host "Building installer with $isccPath"
     $issPath = Join-Path $root 'installer/watermelon.iss'
-    & $isccPath $issPath
-    if ($LASTEXITCODE -ne 0) { throw 'installer build failed' }
+    $exit = Invoke-Native -FilePath $isccPath -Arguments @($issPath)
+    if ($exit -ne 0) { throw 'installer build failed' }
 }
 
 Write-Host "Distribution ready: $dist"

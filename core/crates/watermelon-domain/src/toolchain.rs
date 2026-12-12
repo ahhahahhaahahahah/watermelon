@@ -8,6 +8,12 @@ pub struct ToolchainComponentRecord {
     pub component_id: String,
     pub version: String,
     pub path: String,
+    /// License declared by the manifest for this component.
+    #[serde(default)]
+    pub license: String,
+    /// Upstream project the component was published from.
+    #[serde(default)]
+    pub source_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

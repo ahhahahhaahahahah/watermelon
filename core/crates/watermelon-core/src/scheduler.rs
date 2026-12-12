@@ -989,7 +989,7 @@ async fn run_task(
         output_root: output_root.clone(),
         root_id,
         staging: staging.clone(),
-        templates: watermelon_domain::NamingTemplates::default(),
+        templates: job.naming.clone(),
     };
 
     let downloaded = sink_downloaded.load(std::sync::atomic::Ordering::Relaxed);

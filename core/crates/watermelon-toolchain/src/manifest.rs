@@ -5,7 +5,6 @@
 //! application, so a compromised host cannot serve a different toolchain.
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 pub const MANIFEST_FORMAT: u32 = 1;
@@ -68,6 +67,9 @@ pub struct ManifestComponent {
 pub struct ManifestPythonPackage {
     pub id: String,
     pub version: String,
+    /// File name of the wheel as published. Pip validates the wheel file name,
+    /// so the download must preserve the original tags.
+    pub file: String,
     pub url: String,
     pub sha256: String,
     pub license: String,
@@ -168,13 +170,4 @@ fn verify_signature(raw: &[u8], signature_b64: &str) -> Result<(), ManifestError
 
     key.verify(raw, &signature)
         .map_err(|_| ManifestError::InvalidSignature)
-}
-
-/// Verifies that downloaded bytes match a manifest digest.
-#[allow(dead_code)]
-pub fn verify_sha256(bytes: &[u8], expected_hex: &str) -> bool {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let digest = hasher.finalize();
-    hex::encode(digest).eq_ignore_ascii_case(expected_hex)
 }

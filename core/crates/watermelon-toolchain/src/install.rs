@@ -212,6 +212,8 @@ impl ToolchainManager {
                 component_id: component.id.clone(),
                 version: component.version.clone(),
                 path: component_dir.to_string_lossy().to_string(),
+                license: component.license.clone(),
+                source_url: component.source_url.clone(),
             });
         }
 
@@ -249,11 +251,10 @@ impl ToolchainManager {
         let wheels_dir = download_dir.join("wheels");
         std::fs::create_dir_all(&wheels_dir).map_err(|error| error.to_string())?;
         for package in &manifest.python_packages {
-            let wheel_path = wheels_dir.join(format!(
-                "{}-{}.whl",
-                package.id.replace('-', "_"),
-                package.version
-            ));
+            // The published file name carries the wheel tags, and pip rejects a
+            // wheel whose name does not follow the wheel specification. The
+            // manifest is the authority for the exact name.
+            let wheel_path = wheels_dir.join(&package.file);
             self.http
                 .download_to_file(&package.url, &wheel_path, MAX_WHEEL_BYTES, None)
                 .await
@@ -261,11 +262,6 @@ impl ToolchainManager {
             verify_file(&wheel_path, &package.sha256)
                 .await
                 .map_err(|error| format!("{}: {error}", package.id))?;
-            component_records.push(ToolchainComponentRecord {
-                component_id: package.id.clone(),
-                version: package.version.clone(),
-                path: wheel_path.to_string_lossy().to_string(),
-            });
         }
 
         let mut pip_args: Vec<String> = vec![

@@ -355,8 +355,8 @@ pub fn toolchain_to_dto(record: &ToolchainRecord, capabilities: &[String]) -> To
                 component_id: component.component_id.clone(),
                 version: component.version.clone(),
                 path: component.path.clone(),
-                license: String::new(),
-                source_url: String::new(),
+                license: component.license.clone(),
+                source_url: component.source_url.clone(),
             })
             .collect(),
         capabilities: capabilities.to_vec(),

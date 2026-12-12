@@ -12,7 +12,7 @@ use watermelon_ports::StoreError;
 
 /// Current schema version. A database created by an older build is discarded:
 /// the project is in closed development and does not carry migrations.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 pub struct Database {
     connection: Mutex<Connection>,
@@ -87,7 +87,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     error_code TEXT,
-    error_message TEXT
+    error_message TEXT,
+    naming_json TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS job_manifests (
@@ -184,7 +185,7 @@ CREATE TABLE IF NOT EXISTS finalize_plans (
     moves_json TEXT NOT NULL
 );
 
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 "#,
             )
             .map_err(|error| StoreError::Database(error.to_string()))?;

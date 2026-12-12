@@ -27,9 +27,9 @@ pub struct NamingTemplates {
 impl Default for NamingTemplates {
     fn default() -> Self {
         Self {
-            video: "{uploader}/{title} [{id}]".to_string(),
+            video: "{uploader|default:Unknown}/{title} [{id}]".to_string(),
             audio: "{artist|default:Unknown Artist}/{title} [{id}]".to_string(),
-            gallery: "{uploader}/{title}/{index:03} - {id}".to_string(),
+            gallery: "{uploader|default:Unknown}/{title}/{index:03} - {id}".to_string(),
         }
     }
 }

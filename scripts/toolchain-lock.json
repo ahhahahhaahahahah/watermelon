@@ -1,0 +1,137 @@
+{
+    "created_at":  "2026-12-12T14:58:07Z",
+    "python_version":  "3.13.18",
+    "components":  [
+                       {
+                           "id":  "python",
+                           "role":  "python",
+                           "version":  "3.13.18",
+                           "file":  "python.zip",
+                           "sha256":  "5bcda87d129c9b75cf3d58072a383c8661a43da16514a417227a40b309716cc7",
+                           "size":  23950081,
+                           "executable":  "python.exe",
+                           "archive_root":  "python",
+                           "license":  "PSF-2.0",
+                           "source_url":  "https://github.com/astral-sh/python-build-standalone"
+                       },
+                       {
+                           "id":  "ffmpeg",
+                           "role":  "ffmpeg",
+                           "version":  "n9.1-34-g0cad0744d7-20261212",
+                           "file":  "ffmpeg.zip",
+                           "sha256":  "933cd768c4244c3b6d7bf30db4bad27cbc07b183a17325a72b5b2a7e3c3e269b",
+                           "size":  89494225,
+                           "executable":  "ffmpeg.exe",
+                           "archive_root":  "ffmpeg",
+                           "license":  "GPL-2.0-or-later",
+                           "source_url":  "https://github.com/BtbN/FFmpeg-Builds"
+                       },
+                       {
+                           "id":  "deno",
+                           "role":  "deno",
+                           "version":  "2.9.9",
+                           "file":  "deno.zip",
+                           "sha256":  "74fca2a431563fccc5893be5c31ac9074790adc5fded4b399334eab131ef8418",
+                           "size":  43211798,
+                           "executable":  "deno.exe",
+                           "archive_root":  "deno",
+                           "license":  "MIT",
+                           "source_url":  "https://github.com/denoland/deno"
+                       },
+                       {
+                           "id":  "aria2c",
+                           "role":  "aria2c",
+                           "version":  "1.37.0",
+                           "file":  "aria2.zip",
+                           "sha256":  "04ccb65ce474fceed64543dcd947024cf8ff561f52a46f9ebf59106301069055",
+                           "size":  2481396,
+                           "executable":  "aria2c.exe",
+                           "archive_root":  "aria2c",
+                           "license":  "GPL-2.0-or-later",
+                           "source_url":  "https://github.com/aria2/aria2"
+                       }
+                   ],
+    "packages":  [
+                     {
+                         "id":  "brotli",
+                         "version":  "1.2.1",
+                         "file":  "brotli-1.2.1-cp313-cp313-win_amd64.whl",
+                         "sha256":  "e6c4fa55eab6b5684b33239597876a18a35ce1280b63ab960164032afbb8783f",
+                         "size":  371072,
+                         "license":  "MIT",
+                         "source_url":  "https://github.com/google/brotli"
+                     },
+                     {
+                         "id":  "certifi",
+                         "version":  "2026.11.20",
+                         "file":  "certifi-2026.11.20-py3-none-any.whl",
+                         "sha256":  "7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f",
+                         "size":  127913,
+                         "license":  "MPL-2.0",
+                         "source_url":  "https://github.com/certifi/python-certifi"
+                     },
+                     {
+                         "id":  "cffi",
+                         "version":  "2.1.1",
+                         "file":  "cffi-2.1.1-cp313-cp313-win_amd64.whl",
+                         "sha256":  "1aa5645c30469b09530c4ebca77ebf8f17618293c58f8549cb1a543a50236e7d",
+                         "size":  185688,
+                         "license":  "MIT",
+                         "source_url":  "https://github.com/python-cffi/cffi"
+                     },
+                     {
+                         "id":  "curl_cffi",
+                         "version":  "0.17.1",
+                         "file":  "curl_cffi-0.17.1-cp310-abi3-win_amd64.whl",
+                         "sha256":  "ee47c4c8ae6a5e5893f99008648a6f1cc744ba5d8a42526395597775de589dd6",
+                         "size":  2083251,
+                         "license":  "MIT",
+                         "source_url":  "https://github.com/lexiforest/curl_cffi"
+                     },
+                     {
+                         "id":  "mutagen",
+                         "version":  "1.48.1",
+                         "file":  "mutagen-1.48.1-py3-none-any.whl",
+                         "sha256":  "4f077fe87d3fc7fba259aa63d8c026b18382ca6a42ef37c61e16f1b1b5b82fe7",
+                         "size":  195706,
+                         "license":  "GPL-2.0-or-later",
+                         "source_url":  "https://github.com/quodlibet/mutagen"
+                     },
+                     {
+                         "id":  "pycparser",
+                         "version":  "3.12",
+                         "file":  "pycparser-3.12-py3-none-any.whl",
+                         "sha256":  "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e",
+                         "size":  62600,
+                         "license":  "BSD-3-Clause",
+                         "source_url":  "https://github.com/eliben/pycparser"
+                     },
+                     {
+                         "id":  "pycryptodomex",
+                         "version":  "3.24.2",
+                         "file":  "pycryptodomex-3.24.2-cp37-abi3-win_amd64.whl",
+                         "sha256":  "6e912e3a21061bf8f4ce89223cb46f5e98a6b32420d08d770605891a2be266c6",
+                         "size":  1825945,
+                         "license":  "BSD-2-Clause",
+                         "source_url":  "https://github.com/Legrandin/pycryptodome"
+                     },
+                     {
+                         "id":  "websockets",
+                         "version":  "17.4",
+                         "file":  "websockets-17.4-cp313-cp313-win_amd64.whl",
+                         "sha256":  "203e42eb77e06f85778a908b34c5ad032f34e98a68ef33920d6685c1e65a9420",
+                         "size":  219560,
+                         "license":  "BSD-3-Clause",
+                         "source_url":  "https://github.com/python-websockets/websockets"
+                     },
+                     {
+                         "id":  "yt-dlp",
+                         "version":  "2026.12.06",
+                         "file":  "yt_dlp-2026.12.6-py3-none-any.whl",
+                         "sha256":  "68889fa4cd4a5fc89487cd0c53bb7e33ec1ec8213df249604a6a6bb7adde1992",
+                         "size":  3194206,
+                         "license":  "Unlicense",
+                         "source_url":  "https://github.com/yt-dlp/yt-dlp"
+                     }
+                 ]
+}

@@ -1,7 +1,7 @@
 //! Job entity.
 //!
-//! A job is a user operation: one source, one option snapshot, one manifest.
-//! It is not a library record and it does not own downloaded files.
+//! A job is a user operation: one source, one option and naming snapshot, one
+//! manifest. It is not a library record and it does not own downloaded files.
 
 use std::fmt;
 
@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{JobId, OutputRootId, ProfileId, ToolchainSetId};
+use crate::naming::NamingTemplates;
 use crate::options::DownloadOptions;
 use crate::state::JobState;
 
@@ -50,6 +51,8 @@ pub struct Job {
     pub title: String,
     pub state: JobState,
     pub options: DownloadOptions,
+    /// Naming templates frozen when the job was created.
+    pub naming: NamingTemplates,
     pub manifest_total: u64,
     pub materialized_count: u32,
     pub created_at: DateTime<Utc>,
@@ -68,6 +71,7 @@ impl Job {
         output_root_id: Option<OutputRootId>,
         title: String,
         options: DownloadOptions,
+        naming: NamingTemplates,
         manifest_total: u64,
         now: DateTime<Utc>,
     ) -> Self {
@@ -81,6 +85,7 @@ impl Job {
             title,
             state: JobState::Ready,
             options,
+            naming,
             manifest_total,
             materialized_count: 0,
             created_at: now,

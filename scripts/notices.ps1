@@ -8,6 +8,7 @@ param()
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'common.ps1')
 $output = Join-Path $root 'THIRD-PARTY-NOTICES.md'
 
 $lines = New-Object System.Collections.Generic.List[string]
@@ -37,7 +38,9 @@ $lines.Add('| Crate | Version | License |')
 $lines.Add('| --- | --- | --- |')
 Push-Location $root
 try {
-    $metadata = cargo metadata --format-version 1 --all-features | ConvertFrom-Json
+    $metadataResult = Invoke-NativeOutput -FilePath 'cargo' -Arguments @('metadata', '--format-version', '1', '--all-features')
+    if ($metadataResult.ExitCode -ne 0) { throw 'cargo metadata failed' }
+    $metadata = ConvertFrom-Json -InputObject ($metadataResult.Output -join "`n")
     foreach ($package in ($metadata.packages | Sort-Object name -Unique)) {
         $license = if ($package.license) { $package.license } else { 'see repository' }
         $lines.Add("| $($package.name) | $($package.version) | $license |")
@@ -53,7 +56,9 @@ $lines.Add('| Package | Version |')
 $lines.Add('| --- | --- |')
 $projects = Get-ChildItem -Path (Join-Path $root 'desktop/src') -Filter '*.csproj' -Recurse
 foreach ($project in $projects) {
-    $json = dotnet list $project.FullName package --include-transitive --format json | ConvertFrom-Json
+    $jsonResult = Invoke-NativeOutput -FilePath 'dotnet' -Arguments @('list', $project.FullName, 'package', '--include-transitive', '--format', 'json')
+    if ($jsonResult.ExitCode -ne 0) { throw "dotnet list failed for $($project.Name)" }
+    $json = ConvertFrom-Json -InputObject ($jsonResult.Output -join "`n")
     foreach ($framework in $json.projects[0].frameworks) {
         foreach ($package in $framework.topLevelPackages) {
             $lines.Add("| $($package.id) | $($package.resolvedVersion) |")
@@ -73,5 +78,6 @@ $lines.Add('Inter is licensed under the SIL Open Font License 1.1.')
 $lines.Add('JetBrains Mono is licensed under the SIL Open Font License 1.1.')
 $lines.Add('')
 
-Set-Content -Path $output -Encoding utf8 ($lines -join "`n")
+$encoding = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($output, ($lines -join "`n"), $encoding)
 Write-Host "Notices written to $output"

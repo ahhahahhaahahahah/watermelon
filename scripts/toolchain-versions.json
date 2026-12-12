@@ -2,15 +2,15 @@
   "python": {
     "repository": "astral-sh/python-build-standalone",
     "series": "3.13",
-    "asset_pattern": "^cpython-3\\.13\\..*-x86_64-pc-windows-msvc-install_only\\.tar\\.gz$",
+    "asset_pattern": "^cpython-3\\.13\\..*-x86_64-pc-windows-msvc-install_only_stripped\\.tar\\.gz$",
     "license": "PSF-2.0",
     "source_url": "https://github.com/astral-sh/python-build-standalone"
   },
   "ffmpeg": {
-    "url": "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
-    "sha256_url": "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256",
+    "repository": "BtbN/FFmpeg-Builds",
+    "asset_pattern": "^ffmpeg-n9\\.1-latest-win64-gpl-shared-9\\.1\\.zip$",
     "license": "GPL-2.0-or-later",
-    "source_url": "https://ffmpeg.org"
+    "source_url": "https://github.com/BtbN/FFmpeg-Builds"
   },
   "deno": {
     "repository": "denoland/deno",

@@ -13,8 +13,8 @@ use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use watermelon_domain::{
     AppSettings, Artifact, ArtifactKind, DownloadOptions, EngineId, ErrorInfo, Job, JobId,
-    JobManifest, JobState, LibraryEntry, LibraryEntryId, OutputRoot, OutputRootId, Profile,
-    ProfileId, SafeRelativePath, Task, TaskId, TaskState, ToolchainRecord,
+    JobManifest, JobState, LibraryEntry, LibraryEntryId, NamingTemplates, OutputRoot, OutputRootId,
+    Profile, ProfileId, SafeRelativePath, Task, TaskId, TaskState, ToolchainRecord,
 };
 use watermelon_ports::{
     FinalizeMove, FinalizePlan, FinalizeStore, JobStore, LibraryStore, MaterializationCursor,
@@ -23,7 +23,7 @@ use watermelon_ports::{
 
 use crate::db::Database;
 
-const JOB_COLUMNS: &str = "id, source_url, engine_id, toolchain_set_id, profile_id, output_root_id, title, state, options_json, manifest_total, materialized_count, created_at, updated_at, error_code, error_message";
+const JOB_COLUMNS: &str = "id, source_url, engine_id, toolchain_set_id, profile_id, output_root_id, title, state, options_json, manifest_total, materialized_count, created_at, updated_at, error_code, error_message, naming_json";
 
 const TASK_COLUMNS: &str = "id, job_id, idx, source_id, url, playlist_url, playlist_index, title, uploader, host, state, attempts, error_code, error_message, created_at, updated_at, started_at, finished_at";
 
@@ -88,6 +88,9 @@ fn job_from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
     let options_json: String = row.get(8)?;
     let options: DownloadOptions =
         serde_json::from_str(&options_json).map_err(|error| conversion_error(error.to_string()))?;
+    let naming_json: String = row.get(15)?;
+    let naming: NamingTemplates =
+        serde_json::from_str(&naming_json).map_err(|error| conversion_error(error.to_string()))?;
     let state_raw: String = row.get(7)?;
     let state = JobState::parse(&state_raw)
         .ok_or_else(|| conversion_error(format!("unknown job state `{state_raw}`")))?;
@@ -108,6 +111,7 @@ fn job_from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
         title: row.get(6)?,
         state,
         options,
+        naming,
         manifest_total: row.get::<_, i64>(9)? as u64,
         materialized_count: row.get::<_, i64>(10)? as u32,
         created_at: parse_time(&row.get::<_, String>(11)?),
@@ -169,6 +173,7 @@ impl SqliteStore {
 impl JobStore for SqliteStore {
     async fn insert_job(&self, job: &Job, manifest: &JobManifest) -> Result<(), StoreError> {
         let options_json = serialize(&job.options)?;
+        let naming_json = serialize(&job.naming)?;
         let manifest_json = serialize(manifest)?;
         let payload = zstd::encode_all(manifest_json.as_bytes(), 3)
             .map_err(|error| StoreError::Database(error.to_string()))?;
@@ -176,7 +181,7 @@ impl JobStore for SqliteStore {
         let transaction = connection.transaction().map_err(db_error)?;
         transaction
             .execute(
-                "INSERT INTO jobs (id, source_url, engine_id, toolchain_set_id, profile_id, output_root_id, title, state, options_json, manifest_total, materialized_count, created_at, updated_at, error_code, error_message) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                "INSERT INTO jobs (id, source_url, engine_id, toolchain_set_id, profile_id, output_root_id, title, state, options_json, manifest_total, materialized_count, created_at, updated_at, error_code, error_message, naming_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
                 params![
                     job.id.to_string(),
                     job.source_url,
@@ -193,6 +198,7 @@ impl JobStore for SqliteStore {
                     job.updated_at.to_rfc3339(),
                     job.error.as_ref().map(|error| error.code.clone()),
                     job.error.as_ref().map(|error| error.message.clone()),
+                    naming_json,
                 ],
             )
             .map_err(db_error)?;
@@ -207,10 +213,11 @@ impl JobStore for SqliteStore {
 
     async fn update_job(&self, job: &Job) -> Result<(), StoreError> {
         let options_json = serialize(&job.options)?;
+        let naming_json = serialize(&job.naming)?;
         let connection = self.db.lock()?;
         connection
             .execute(
-                "UPDATE jobs SET state = ?2, updated_at = ?3, materialized_count = ?4, error_code = ?5, error_message = ?6, title = ?7, options_json = ?8 WHERE id = ?1",
+                "UPDATE jobs SET state = ?2, updated_at = ?3, materialized_count = ?4, error_code = ?5, error_message = ?6, title = ?7, options_json = ?8, naming_json = ?9 WHERE id = ?1",
                 params![
                     job.id.to_string(),
                     job.state.as_str(),
@@ -220,6 +227,7 @@ impl JobStore for SqliteStore {
                     job.error.as_ref().map(|error| error.message.clone()),
                     job.title,
                     options_json,
+                    naming_json,
                 ],
             )
             .map_err(db_error)?;

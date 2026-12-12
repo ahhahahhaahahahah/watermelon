@@ -12,6 +12,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'common.ps1')
 
 if ([string]::IsNullOrEmpty($Version)) {
     $cargo = Get-Content (Join-Path $root 'Cargo.toml') -Raw
@@ -33,19 +34,9 @@ if (-not $SkipBuild) {
 $installer = Join-Path $root "dist/Watermelon-$Version-Setup.exe"
 if (-not (Test-Path $installer)) { throw "installer not found: $installer" }
 
-function Get-Sha256([string]$Path) {
-    $stream = [System.IO.File]::OpenRead($Path)
-    try {
-        $sha = [System.Security.Cryptography.SHA256]::Create()
-        $hash = $sha.ComputeHash($stream)
-        return ([System.BitConverter]::ToString($hash) -replace '-', '').ToLowerInvariant()
-    } finally {
-        $stream.Dispose()
-    }
-}
-
-$repository = (& gh repo view --json nameWithOwner -q .nameWithOwner).Trim()
-if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrEmpty($repository)) {
+$gh = Resolve-GitHubCli
+$repository = Get-GitHubRepositorySlug $gh
+if (-not $repository) {
     throw 'cannot resolve the repository; authenticate gh first'
 }
 
@@ -62,7 +53,7 @@ $manifest = [ordered]@{
 $output = Join-Path $root 'artifacts/release'
 New-Item -ItemType Directory -Force -Path $output | Out-Null
 $manifestPath = Join-Path $output 'update-manifest.json'
-$manifest | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 $manifestPath
+Write-JsonFile -Path $manifestPath -Value $manifest -Depth 4
 
 $signingKey = Join-Path $root 'secrets/manifest-signing-key.b64'
 if (-not (Test-Path $signingKey)) { throw "signing key not found: $signingKey" }
@@ -72,13 +63,14 @@ if (-not (Test-Path $xtask)) { throw 'xtask is not built; run cargo build --rele
 if ($LASTEXITCODE -ne 0) { throw 'manifest signing failed' }
 
 $tag = "v$Version"
-& gh release view $tag 2>$null | Out-Null
-if ($LASTEXITCODE -eq 0) {
-    & gh release upload $tag $installer $manifestPath "$manifestPath.sig" --clobber
-    if ($LASTEXITCODE -ne 0) { throw 'release upload failed' }
+if (Test-GitHubRelease -Gh $gh -Tag $tag) {
+    $upload = Invoke-GitHubCommand -Gh $gh -CommandArguments @('release', 'upload', $tag, $installer, $manifestPath, "$manifestPath.sig", '--clobber')
+    if ($upload.ExitCode -ne 0) { throw "release upload failed: $($upload.Output)" }
+    $edit = Invoke-GitHubCommand -Gh $gh -CommandArguments @('release', 'edit', $tag, '--latest')
+    if ($edit.ExitCode -ne 0) { throw "release latest flag failed: $($edit.Output)" }
 } else {
-    & gh release create $tag $installer $manifestPath "$manifestPath.sig" --title "Watermelon $Version" --notes $Notes
-    if ($LASTEXITCODE -ne 0) { throw 'release creation failed' }
+    $create = Invoke-GitHubCommand -Gh $gh -CommandArguments @('release', 'create', $tag, $installer, $manifestPath, "$manifestPath.sig", '--title', "Watermelon $Version", '--notes', $Notes, '--latest')
+    if ($create.ExitCode -ne 0) { throw "release creation failed: $($create.Output)" }
 }
 
 Write-Host "Release $tag published"

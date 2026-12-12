@@ -30,7 +30,7 @@ const STDERR_TAIL_LINES: usize = 80;
 /// is rejected and a newer one is reported as untested instead of silently
 /// changing behavior.
 const MIN_TOOL_VERSION: &str = "2025.01.01";
-const TESTED_TOOL_VERSION: &str = "2026.11.01";
+const TESTED_TOOL_VERSION: &str = "2026.12.06";
 
 pub struct YtDlpEngine {
     descriptor: EngineDescriptor,

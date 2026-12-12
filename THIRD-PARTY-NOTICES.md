@@ -1,4 +1,4 @@
-﻿# Third-party notices
+# Third-party notices
 
 Watermelon is distributed under the MIT license. The components below keep
 their own licenses. Engine and media tools are separate processes and packages;
@@ -322,4 +322,3 @@ they are not linked into the Watermelon binaries.
 
 Inter is licensed under the SIL Open Font License 1.1.
 JetBrains Mono is licensed under the SIL Open Font License 1.1.
-

@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Lock = '',
     [string]$Output = '',
     [string]$SigningKey = '',
@@ -16,30 +16,49 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'common.ps1')
 if ([string]::IsNullOrEmpty($Lock)) { $Lock = Join-Path $PSScriptRoot 'toolchain-lock.json' }
 if ([string]::IsNullOrEmpty($Output)) { $Output = Join-Path $root 'artifacts/manifest' }
 if ([string]::IsNullOrEmpty($SigningKey)) { $SigningKey = Join-Path $root 'secrets/manifest-signing-key.b64' }
 
 if (-not (Test-Path $Lock)) { throw "toolchain lock not found: $Lock" }
 if (-not (Test-Path $SigningKey)) { throw "signing key not found: $SigningKey" }
-
+$gh = $null
+if ([string]::IsNullOrEmpty($BaseUrl) -or $Upload) {
+    $gh = Resolve-GitHubCli
+}
 if ([string]::IsNullOrEmpty($BaseUrl)) {
-    $repository = (& gh repo view --json nameWithOwner -q .nameWithOwner).Trim()
-    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrEmpty($repository)) {
+    $repository = Get-GitHubRepositorySlug $gh
+    if (-not $repository) {
         throw 'cannot resolve the repository; authenticate gh or pass -BaseUrl'
     }
     $BaseUrl = "https://github.com/$repository/releases/download/$Tag"
 }
 
-$lock = Get-Content $Lock -Raw | ConvertFrom-Json
+$resolved = Get-Content $Lock -Raw | ConvertFrom-Json
 
-$ytdlp = $lock.packages | Where-Object { $_.id -eq 'yt-dlp' } | Select-Object -First 1
+$ytdlp = $resolved.packages | Where-Object { $_.id -eq 'yt-dlp' } | Select-Object -First 1
 if (-not $ytdlp) { throw 'the lock does not contain yt-dlp' }
 
-$setId = "toolchain-$($lock.python_version)-ytdlp-$($ytdlp.version)"
+# The set id identifies the exact content, not only the Python and yt-dlp
+# versions: upstream media builds are refreshed daily, so two sets can share
+# those versions while containing different bytes. A content fingerprint keeps
+# installed sets distinguishable.
+$fingerprintSource = (@(
+    foreach ($component in $resolved.components) {
+        "$($component.id)|$($component.version)|$($component.sha256)"
+    }
+    foreach ($package in $resolved.packages) {
+        "$($package.id)|$($package.version)|$($package.sha256)"
+    }
+) -join "`n")
+$sha = [System.Security.Cryptography.SHA256]::Create()
+$fingerprintHash = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($fingerprintSource))
+$fingerprint = ([System.BitConverter]::ToString($fingerprintHash) -replace '-', '').ToLowerInvariant().Substring(0, 12)
+$setId = "toolchain-$($resolved.python_version)-ytdlp-$($ytdlp.version)-$fingerprint"
 
 $components = @()
-foreach ($component in $lock.components) {
+foreach ($component in $resolved.components) {
     $components += [ordered]@{
         id = $component.id
         role = $component.role
@@ -57,10 +76,11 @@ foreach ($component in $lock.components) {
 
 $packages = @()
 $install = @()
-foreach ($package in $lock.packages) {
+foreach ($package in $resolved.packages) {
     $packages += [ordered]@{
         id = $package.id
         version = $package.version
+        file = $package.file
         url = "$BaseUrl/$($package.file)"
         sha256 = $package.sha256
         license = $package.license
@@ -72,7 +92,7 @@ foreach ($package in $lock.packages) {
 $manifest = [ordered]@{
     format = 1
     set_id = $setId
-    created_at = $lock.created_at
+    created_at = $resolved.created_at
     components = $components
     python_packages = $packages
     python_install = $install
@@ -80,7 +100,7 @@ $manifest = [ordered]@{
 
 New-Item -ItemType Directory -Force -Path $Output | Out-Null
 $manifestPath = Join-Path $Output 'toolchain-manifest.json'
-$manifest | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 $manifestPath
+Write-JsonFile -Path $manifestPath -Value $manifest -Depth 10
 
 $xtask = Join-Path $root 'target/release/xtask.exe'
 if (-not (Test-Path $xtask)) {
@@ -100,12 +120,12 @@ Write-Host "Manifest written to $manifestPath"
 
 if ($Upload) {
     $artifacts = @()
-    foreach ($component in $lock.components) {
+    foreach ($component in $resolved.components) {
         $path = Join-Path (Join-Path $root 'artifacts/toolchain') $component.file
         if (-not (Test-Path $path)) { throw "artifact is missing: $path" }
         $artifacts += $path
     }
-    foreach ($package in $lock.packages) {
+    foreach ($package in $resolved.packages) {
         $path = Join-Path (Join-Path $root 'artifacts/toolchain') $package.file
         if (-not (Test-Path $path)) { throw "artifact is missing: $path" }
         $artifacts += $path
@@ -114,12 +134,11 @@ if ($Upload) {
     $artifacts += "$manifestPath.sig"
     $artifacts += $Lock
 
-    & gh release view $Tag 2>$null | Out-Null
-    if ($LASTEXITCODE -eq 0) {
-        & gh release upload $Tag @artifacts --clobber
+    if (Test-GitHubRelease -Gh $gh -Tag $Tag) {
+        & $gh release upload $Tag @artifacts --clobber
         if ($LASTEXITCODE -ne 0) { throw 'release upload failed' }
     } else {
-        & gh release create $Tag @artifacts --prerelease --title "Toolchain $setId" --notes "Managed toolchain $setId. Verified and signed."
+        & $gh release create $Tag @artifacts --prerelease --title "Toolchain $setId" --notes "Managed toolchain $setId. Verified and signed."
         if ($LASTEXITCODE -ne 0) { throw 'release creation failed' }
     }
     Write-Host "Toolchain published under tag $Tag"

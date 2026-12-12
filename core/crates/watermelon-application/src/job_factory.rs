@@ -1,7 +1,7 @@
 //! Job creation.
 //!
-//! A job is created from a probe result and an explicit selection. The option
-//! snapshot and the toolchain set are frozen at this point.
+//! A job is created from a probe result and an explicit selection. The option,
+//! naming and toolchain snapshots are frozen at this point.
 
 use chrono::{DateTime, Utc};
 use url::Url;
@@ -91,6 +91,7 @@ pub fn build_job(params: BuildJobParams<'_>) -> Result<JobDraft, DomainError> {
         params.output_root_id.or(params.options.output_root_id),
         params.title,
         params.options,
+        params.profile.naming.clone(),
         manifest.total,
         params.now,
     );
