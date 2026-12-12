@@ -83,6 +83,11 @@ message Request {
     OutputRootAddRequest output_roots_add = 39;
     UpdateCheckRequest update_check = 40;
     UpdateInstallRequest update_install = 41;
+    NetworkTestRequest network_test = 42;
+    CookiesListRequest cookies_list = 43;
+    CookiesCollectRequest cookies_collect = 44;
+    CookiesImportRequest cookies_import = 45;
+    CookieJarIdRequest cookies_delete = 46;
   }
 }
 
@@ -95,8 +100,16 @@ message SystemShutdownRequest {
 }
 
 message ProbeRunRequest {
-  string url = 1;
-  DownloadOptionsDto options = 2;
+  oneof source {
+    string url = 1;
+    SearchSourceDto search = 2;
+  }
+  DownloadOptionsDto options = 3;
+}
+
+message SearchSourceDto {
+  string query = 1;
+  uint32 limit = 2;
 }
 
 message ProbeCancelRequest {
@@ -149,6 +162,9 @@ message SettingsGetRequest {}
 
 message SettingsUpdateRequest {
   SettingsDto settings = 1;
+  /// New proxy password. Empty leaves the stored value untouched.
+  string proxy_password = 2;
+  bool clear_proxy_password = 3;
 }
 
 message ProfilesListRequest {}
@@ -234,6 +250,9 @@ message Response {
     OutputRootListDto output_roots = 18;
     StringResponseDto text = 19;
     UpdateInfoDto update_info = 20;
+    NetworkTestDto network_test = 21;
+    CookieJarListDto cookies = 22;
+    CookieJarDto cookie_jar = 23;
   }
 }
 
@@ -301,7 +320,7 @@ message ProbeItemDto {
 
 message JobDto {
   string id = 1;
-  string source_url = 2;
+  string source = 2;
   string engine_id = 3;
   string title = 4;
   string state = 5;
@@ -379,19 +398,15 @@ message DownloadOptionsDto {
   bool embed_metadata = 10;
   bool embed_chapters = 11;
   string sponsorblock = 12;
-  string cookie_source_kind = 13;
-  string cookie_source_value = 14;
-  string proxy = 15;
-  string impersonate = 16;
-  uint32 rate_limit_kib = 17;
-  bool has_rate_limit = 18;
-  uint32 retries = 19;
-  uint32 concurrent_fragments = 20;
-  bool aria2c_enabled = 21;
-  uint32 aria2c_connections = 22;
-  uint32 aria2c_split = 23;
-  uint32 aria2c_min_split_size_mb = 24;
-  string output_root_id = 25;
+  uint32 rate_limit_kib = 13;
+  bool has_rate_limit = 14;
+  uint32 retries = 15;
+  uint32 concurrent_fragments = 16;
+  bool aria2c_enabled = 17;
+  uint32 aria2c_connections = 18;
+  uint32 aria2c_split = 19;
+  uint32 aria2c_min_split_size_mb = 20;
+  string output_root_id = 21;
 }
 
 message NamingTemplatesDto {
@@ -422,6 +437,68 @@ message SettingsDto {
   uint32 keep_toolchain_sets = 13;
   uint32 log_retention_days = 14;
   string default_output_root_id = 15;
+  NetworkSettingsDto network = 16;
+}
+
+message NetworkProxyDto {
+  string mode = 1;
+  string scheme = 2;
+  string host = 3;
+  uint32 port = 4;
+  string username = 5;
+  bool has_password = 6;
+  repeated string bypass = 7;
+}
+
+message NetworkSettingsDto {
+  NetworkProxyDto proxy = 1;
+  string cookie_mode = 2;
+  string cookie_jar_id = 3;
+  string impersonate = 4;
+}
+
+message NetworkTestRequest {
+  NetworkProxyDto proxy = 1;
+  string password = 2;
+}
+
+message NetworkTestDto {
+  bool ok = 1;
+  uint64 latency_ms = 2;
+  uint32 status = 3;
+  bool has_status = 4;
+  string error = 5;
+}
+
+message CookiesListRequest {}
+
+message CookiesCollectRequest {
+  string browser = 1;
+  string profile = 2;
+}
+
+message CookiesImportRequest {
+  string path = 1;
+}
+
+message CookieJarIdRequest {
+  string jar_id = 1;
+}
+
+message CookieJarDto {
+  string id = 1;
+  string source = 2;
+  repeated string domains = 3;
+  uint32 cookie_count = 4;
+  string collected_at = 5;
+  string expires_at = 6;
+  bool has_expires_at = 7;
+  bool active = 8;
+}
+
+message CookieJarListDto {
+  repeated CookieJarDto jars = 1;
+  string active_jar_id = 2;
 }
 
 message ProfileDto {
@@ -492,7 +569,12 @@ message Event {
     WarningEvent warning = 9;
     ShuttingDownEvent shutting_down = 10;
     ToolchainInstallProgressEvent toolchain_install_progress = 11;
+    SettingsChangedEvent settings_changed = 12;
   }
+}
+
+message SettingsChangedEvent {
+  SettingsDto settings = 1;
 }
 
 message ToolchainInstallProgressEvent {

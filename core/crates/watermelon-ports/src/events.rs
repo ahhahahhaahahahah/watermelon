@@ -4,7 +4,8 @@
 //! fresh snapshot instead of an unbounded history.
 
 use watermelon_domain::{
-    Job, JobId, JobProgress, LibraryEntry, MediaItem, ProbeId, Task, TaskProgress, ToolchainRecord,
+    AppSettings, Job, JobId, JobProgress, LibraryEntry, MediaItem, ProbeId, Task, TaskProgress,
+    ToolchainRecord,
 };
 
 #[derive(Debug, Clone)]
@@ -53,6 +54,7 @@ pub enum CoreEvent {
         error: Option<String>,
     },
     LibraryChanged(LibraryEntry),
+    SettingsChanged(AppSettings),
     Warning(CoreWarning),
     ShuttingDown,
 }

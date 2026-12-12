@@ -1,9 +1,14 @@
 //! Argument construction for yt-dlp.
+//!
+//! Every builder receives the resolved engine context, so proxy, cookie and
+//! impersonation options are applied in one place and cannot be forgotten by a
+//! caller. The final positional argument is always the source target: a URL or
+//! a `ytsearch` expression.
 
 use watermelon_domain::{
-    AudioFormat, Container, CookieSource, DownloadOptions, FormatPreset, SponsorBlockMode,
+    AudioFormat, Container, DownloadOptions, FormatPreset, JobSource, SponsorBlockMode,
 };
-use watermelon_engine_api::{DownloadRequest, ProbeRequest, ToolchainPaths};
+use watermelon_engine_api::{DownloadRequest, EngineContext, ProbeRequest};
 
 /// Prefix used by the progress template. A unique prefix means a progress line
 /// can never be confused with a regular log line.
@@ -30,62 +35,26 @@ fn container_name(container: Container) -> &'static str {
     container.as_str()
 }
 
-fn append_network_options(args: &mut Vec<String>, options: &DownloadOptions) {
-    if let Some(proxy) = &options.proxy {
-        args.push("--proxy".to_string());
-        args.push(proxy.clone());
-    }
-    if let Some(impersonate) = &options.impersonate {
-        args.push("--impersonate".to_string());
-        args.push(impersonate.clone());
-    }
-    if let Some(rate) = options.rate_limit_kib {
-        args.push("--limit-rate".to_string());
-        args.push(format!("{rate}K"));
-    }
-    match &options.cookies {
-        CookieSource::None => {}
-        CookieSource::Browser(browser) => {
-            args.push("--cookies-from-browser".to_string());
-            args.push(browser.clone());
-        }
-        CookieSource::File(path) => {
-            args.push("--cookies".to_string());
-            args.push(path.clone());
-        }
+/// Turns a source into the target yt-dlp understands.
+///
+/// `ytsearchN:query` is the documented search form; keeping it in the adapter
+/// means the core and the UI never construct engine-specific syntax.
+fn source_target(source: &JobSource) -> String {
+    match source {
+        JobSource::Url { url } => url.clone(),
+        JobSource::Search { query, limit } => format!("ytsearch{limit}:{query}"),
     }
 }
 
-/// Builds probe arguments. A single JSON document describes the container and
-/// its first entry; streaming probe uses one JSON line per entry.
-pub fn probe_container_args(paths: &ToolchainPaths, request: &ProbeRequest) -> Vec<String> {
-    let mut args = base_args(paths);
-    args.push("--dump-single-json".to_string());
-    args.push("--flat-playlist".to_string());
-    args.push("--playlist-end".to_string());
-    args.push("1".to_string());
-    args.push("--skip-download".to_string());
-    append_network_options(&mut args, &request.options);
-    args.push(request.url.clone());
-    args
-}
-
-pub fn probe_stream_args(paths: &ToolchainPaths, request: &ProbeRequest) -> Vec<String> {
-    let mut args = base_args(paths);
-    args.push("--dump-json".to_string());
-    args.push("--flat-playlist".to_string());
-    args.push("--skip-download".to_string());
-    args.push("--playlist-end".to_string());
-    args.push(request.max_items.to_string());
-    append_network_options(&mut args, &request.options);
-    args.push(request.url.clone());
-    args
-}
-
-/// Arguments shared by every invocation. The global user configuration is
-/// ignored and the cache is disabled so a job is reproducible.
-pub fn base_args(paths: &ToolchainPaths) -> Vec<String> {
-    vec![
+/// Arguments shared by every invocation.
+///
+/// The global user configuration is ignored and the cache is disabled so a job
+/// is reproducible. Network options are applied here because they are global
+/// for the process: a proxy password must never appear in the argument list,
+/// where other processes can read it.
+pub fn base_args(context: &EngineContext) -> Vec<String> {
+    let paths = &context.paths;
+    let mut args = vec![
         "-m".to_string(),
         "yt_dlp".to_string(),
         "--ignore-config".to_string(),
@@ -97,12 +66,56 @@ pub fn base_args(paths: &ToolchainPaths) -> Vec<String> {
         "30".to_string(),
         "--ffmpeg-location".to_string(),
         paths.ffmpeg_dir.to_string_lossy().to_string(),
-    ]
+    ];
+    if let Some(target) = &context.network.impersonate {
+        args.push("--impersonate".to_string());
+        args.push(target.clone());
+    }
+    if let Some(cookies) = &context.cookies {
+        args.push("--cookies".to_string());
+        args.push(cookies.path().to_string_lossy().to_string());
+    }
+    args
 }
 
-pub fn download_args(paths: &ToolchainPaths, request: &DownloadRequest) -> Vec<String> {
+/// Maximum number of items a probe may resolve.
+///
+/// A search carries its own limit; a URL probe is bounded by the settings
+/// limit. The smaller value wins so a search cannot exceed the global cap.
+fn probe_limit(request: &ProbeRequest) -> u32 {
+    match &request.source {
+        JobSource::Url { .. } => request.max_items,
+        JobSource::Search { limit, .. } => (*limit).min(request.max_items),
+    }
+}
+
+/// Builds probe arguments. A single JSON document describes the container and
+/// its first entry; streaming probe uses one JSON line per entry.
+pub fn probe_container_args(context: &EngineContext, request: &ProbeRequest) -> Vec<String> {
+    let mut args = base_args(context);
+    args.push("--dump-single-json".to_string());
+    args.push("--flat-playlist".to_string());
+    args.push("--playlist-end".to_string());
+    args.push("1".to_string());
+    args.push("--skip-download".to_string());
+    args.push(source_target(&request.source));
+    args
+}
+
+pub fn probe_stream_args(context: &EngineContext, request: &ProbeRequest) -> Vec<String> {
+    let mut args = base_args(context);
+    args.push("--dump-json".to_string());
+    args.push("--flat-playlist".to_string());
+    args.push("--skip-download".to_string());
+    args.push("--playlist-end".to_string());
+    args.push(probe_limit(request).to_string());
+    args.push(source_target(&request.source));
+    args
+}
+
+pub fn download_args(context: &EngineContext, request: &DownloadRequest) -> Vec<String> {
     let options = &request.options;
-    let mut args = base_args(paths);
+    let mut args = base_args(context);
 
     args.push("--newline".to_string());
     args.push("--progress".to_string());
@@ -184,7 +197,10 @@ pub fn download_args(paths: &ToolchainPaths, request: &DownloadRequest) -> Vec<S
         ));
     }
 
-    append_network_options(&mut args, options);
+    if let Some(rate) = options.rate_limit_kib {
+        args.push("--limit-rate".to_string());
+        args.push(format!("{rate}K"));
+    }
 
     match (&request.playlist_url, request.playlist_index) {
         (Some(playlist_url), Some(index)) => {

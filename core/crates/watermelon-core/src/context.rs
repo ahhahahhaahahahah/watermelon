@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use watermelon_application::Finalizer;
-use watermelon_domain::{AppSettings, CapabilitySet};
-use watermelon_engine_api::ToolchainPaths;
+use watermelon_domain::{AppSettings, CapabilitySet, EngineId};
+use watermelon_engine_api::{EngineContext, ResolvedNetwork, ToolchainPaths};
 use watermelon_ports::{
     Clock, EventBus, FileSystem, HttpClient, Logger, ProcessRunner, SecretStore, SettingsStore,
     Shell, StoreError,
@@ -16,7 +16,26 @@ use watermelon_ports::{
 use watermelon_toolchain::ToolchainManager;
 
 use crate::engine_registry::EngineRegistry;
+use crate::network::NetworkService;
 use crate::progress::ProgressCache;
+
+/// Why an engine context could not be built.
+#[derive(Debug, Clone)]
+pub enum EngineContextError {
+    /// No active toolchain is installed.
+    MissingToolchain,
+    /// The network configuration could not be resolved.
+    Network(String),
+}
+
+impl std::fmt::Display for EngineContextError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MissingToolchain => formatter.write_str("toolchain.not_ready"),
+            Self::Network(message) => formatter.write_str(message),
+        }
+    }
+}
 
 pub struct ToolchainState {
     pub set_id: String,
@@ -39,6 +58,7 @@ pub struct CoreContext {
     pub engines: Arc<EngineRegistry>,
     pub toolchain: Arc<ToolchainManager>,
     pub toolchain_state: Arc<tokio::sync::RwLock<Option<ToolchainState>>>,
+    pub network: Arc<NetworkService>,
     pub finalizer: Arc<Finalizer>,
     pub progress: Arc<ProgressCache>,
     pub store: Arc<dyn watermelon_ports::JobStore>,
@@ -76,13 +96,15 @@ impl CoreContext {
         cancel: tokio_util::sync::CancellationToken,
     ) -> Option<watermelon_engine_api::EngineContext> {
         let state = self.active_toolchain().await?;
-        Some(watermelon_engine_api::EngineContext {
+        Some(EngineContext {
             paths: state.paths,
             capabilities: state.capabilities,
             process: self.process.clone(),
             fs: self.fs.clone(),
             cancel,
             data_dir: self.data_dir.clone(),
+            network: ResolvedNetwork::default(),
+            cookies: None,
         })
     }
 
@@ -93,9 +115,9 @@ impl CoreContext {
     /// engine needs the active toolchain and returns `None` without it.
     pub async fn engine_context_for(
         &self,
-        engine_id: &watermelon_domain::EngineId,
+        engine_id: &EngineId,
         cancel: tokio_util::sync::CancellationToken,
-    ) -> Option<watermelon_engine_api::EngineContext> {
+    ) -> Option<EngineContext> {
         if let Some(context) = self.engine_context(cancel.clone()).await {
             return Some(context);
         }
@@ -103,8 +125,8 @@ impl CoreContext {
         if !engine.descriptor().required_capabilities.is_empty() {
             return None;
         }
-        Some(watermelon_engine_api::EngineContext {
-            paths: watermelon_engine_api::ToolchainPaths {
+        Some(EngineContext {
+            paths: ToolchainPaths {
                 set_id: "simulation".to_string(),
                 python: PathBuf::new(),
                 venv_python: PathBuf::new(),
@@ -120,6 +142,34 @@ impl CoreContext {
             fs: self.fs.clone(),
             cancel,
             data_dir: self.data_dir.clone(),
+            network: ResolvedNetwork::default(),
+            cookies: None,
         })
+    }
+
+    /// Engine context with the current proxy and cookie jar attached.
+    ///
+    /// Resolution happens per call, so a proxy or jar changed in Settings
+    /// applies to the next probe or task without restarting the core.
+    pub async fn engine_context_with_network(
+        &self,
+        engine_id: &EngineId,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<EngineContext, EngineContextError> {
+        let mut context = self
+            .engine_context_for(engine_id, cancel)
+            .await
+            .ok_or(EngineContextError::MissingToolchain)?;
+        context.network = self
+            .network
+            .resolve()
+            .await
+            .map_err(EngineContextError::Network)?;
+        context.cookies = self
+            .network
+            .materialize()
+            .await
+            .map_err(EngineContextError::Network)?;
+        Ok(context)
     }
 }

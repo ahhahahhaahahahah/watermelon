@@ -25,13 +25,14 @@
     "source_url": "https://github.com/aria2/aria2"
   },
   "requirements": [
-    "yt-dlp",
-    "curl_cffi",
-    "mutagen",
-    "brotli",
-    "certifi",
-    "pycryptodomex",
-    "websockets"
+    "yt-dlp==2026.12.06",
+    "curl_cffi==0.17.1",
+    "mutagen==1.48.1",
+    "brotli==1.2.1",
+    "certifi==2026.11.20",
+    "pycryptodomex==3.24.2",
+    "websockets==17.4",
+    "pysocks==1.7.1"
   ],
   "license_overrides": {
     "yt-dlp": "Unlicense",
@@ -43,6 +44,7 @@
     "websockets": "BSD-3-Clause",
     "cffi": "MIT",
     "pycparser": "BSD-3-Clause",
+    "pysocks": "BSD-2-Clause",
     "typing-extensions": "PSF-2.0",
     "charset-normalizer": "MIT",
     "idna": "BSD-3-Clause",
@@ -59,6 +61,7 @@
     "websockets": "https://github.com/python-websockets/websockets",
     "cffi": "https://github.com/python-cffi/cffi",
     "pycparser": "https://github.com/eliben/pycparser",
+    "pysocks": "https://github.com/Anorov/PySocks",
     "typing-extensions": "https://github.com/python/typing_extensions",
     "charset-normalizer": "https://github.com/jawah/charset_normalizer",
     "idna": "https://github.com/kjd/idna",

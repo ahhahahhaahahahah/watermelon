@@ -66,6 +66,7 @@ define_id!(ProfileId);
 define_id!(ProbeId);
 define_id!(OutputRootId);
 define_id!(ToolchainSetId);
+define_id!(CookieJarId);
 
 /// Identifier supplied by a client to make a mutating request idempotent.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

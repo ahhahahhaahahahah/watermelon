@@ -11,7 +11,7 @@ use crate::context::CoreContext;
 use chrono::{DateTime, Duration, Utc};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
-use watermelon_domain::{DownloadOptions, EngineId, JobManifest, ProbeId};
+use watermelon_domain::{DownloadOptions, EngineId, JobManifest, JobSource, ProbeId};
 use watermelon_engine_api::{EngineEvent, EventSink, ProbeRequest, SharedSink};
 use watermelon_ports::{CoreEvent, CoreWarning, EventBus, LogEntry, LogLevel, ProbeEvent};
 
@@ -21,7 +21,7 @@ const SESSION_TTL_MINUTES: i64 = 60;
 pub struct ProbeSession {
     pub id: ProbeId,
     pub engine_id: EngineId,
-    pub url: String,
+    pub source: JobSource,
     pub title: String,
     pub manifest: JobManifest,
     pub created_at: DateTime<Utc>,
@@ -42,7 +42,11 @@ impl ProbeService {
     }
 
     /// Starts a probe in the background and returns its id immediately.
-    pub async fn start(&self, url: String, options: DownloadOptions) -> Result<ProbeId, String> {
+    pub async fn start(
+        &self,
+        source: JobSource,
+        options: DownloadOptions,
+    ) -> Result<ProbeId, String> {
         let settings = self.context.settings_snapshot().await;
         let toolchain = self.context.active_toolchain().await;
         let capabilities = toolchain
@@ -54,13 +58,16 @@ impl ProbeService {
             .engines
             .resolve_for(None, &capabilities)
             .ok_or_else(|| "engine.not_available".to_string())?;
+        if matches!(source, JobSource::Search { .. }) && !engine.descriptor().supports_search {
+            return Err("engine.unsupported_source".to_string());
+        }
 
         let probe_id = ProbeId::new();
         let cancel = CancellationToken::new();
         let context = self.context.clone();
         let engine_id = engine.descriptor().id.clone();
         let request = ProbeRequest {
-            url: url.clone(),
+            source: source.clone(),
             options,
             max_items: settings.probe_max_items,
         };
@@ -76,9 +83,12 @@ impl ProbeService {
             };
             let shared: SharedSink = Arc::new(sink);
 
-            let engine_context = match context.engine_context_for(&engine_id, cancel).await {
-                Some(engine_context) => engine_context,
-                None => {
+            let engine_context = match context
+                .engine_context_with_network(&engine_id, cancel)
+                .await
+            {
+                Ok(engine_context) => engine_context,
+                Err(error) => {
                     events.publish(CoreEvent::Probe(ProbeEvent::Finished {
                         probe_id,
                         title: String::new(),
@@ -86,7 +96,7 @@ impl ProbeService {
                         truncated: false,
                         error: Some(CoreWarning {
                             code: "toolchain.not_ready".to_string(),
-                            message: "no active toolchain".to_string(),
+                            message: error.to_string(),
                         }),
                     }));
                     return;
@@ -99,7 +109,7 @@ impl ProbeService {
                     let session = ProbeSession {
                         id: probe_id,
                         engine_id,
-                        url,
+                        source,
                         title: outcome.title.clone(),
                         manifest: outcome.manifest.clone(),
                         created_at: now,
@@ -119,7 +129,8 @@ impl ProbeService {
                         LogEntry::new(LogLevel::Warn, "probe", "probe failed")
                             .field("probe_id", probe_id.to_string())
                             .field("kind", error.kind().as_str())
-                            .field("message", error.info.message.clone()),
+                            .field("message", error.info.message.clone())
+                            .field("detail", error.info.detail.clone().unwrap_or_default()),
                     );
                     events.publish(CoreEvent::Probe(ProbeEvent::Finished {
                         probe_id,

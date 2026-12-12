@@ -33,8 +33,8 @@ public sealed partial class JobRow : ObservableObject
     public JobRow(JobDto dto)
     {
         Id = dto.Id;
-        SourceUrl = dto.SourceUrl;
-        Title = string.IsNullOrWhiteSpace(dto.Title) ? dto.SourceUrl : dto.Title;
+        SourceUrl = dto.Source;
+        Title = string.IsNullOrWhiteSpace(dto.Title) ? dto.Source : dto.Title;
         EngineId = dto.EngineId;
         Total = dto.ManifestTotal;
         CreatedAt = dto.CreatedAt;

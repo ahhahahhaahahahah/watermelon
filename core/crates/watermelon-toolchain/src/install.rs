@@ -105,8 +105,7 @@ impl ToolchainManager {
         Ok((manifest, raw, signature))
     }
 
-    /// Installs a set from a manifest. Existing directories for the same set id
-    /// are removed first, so installation is repeatable.
+    /// Downloads and verifies a manifest, then installs the described set.
     pub async fn install(
         &self,
         manifest_url: &str,
@@ -119,7 +118,20 @@ impl ToolchainManager {
             .await
             .map_err(|error| error.to_string())?;
         progress(InstallProgress::VerifyingManifest);
+        self.install_manifest(manifest, raw, cancel, progress).await
+    }
 
+    /// Installs an already fetched and verified manifest.
+    ///
+    /// Callers that must validate engine compatibility before touching the
+    /// disk fetch the manifest first and hand it here.
+    pub async fn install_manifest(
+        &self,
+        manifest: ToolchainManifest,
+        raw: Vec<u8>,
+        cancel: CancellationToken,
+        progress: ProgressSink,
+    ) -> Result<InstalledToolchain, String> {
         let set_id = manifest.set_id.clone();
         let set_dir = self.layout.set_dir(&set_id);
         if set_dir.exists() {

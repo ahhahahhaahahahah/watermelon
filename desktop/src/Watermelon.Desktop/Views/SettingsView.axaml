@@ -81,6 +81,110 @@
       </Border>
 
       <Border Classes="card">
+        <StackPanel Spacing="12">
+          <TextBlock Text="{loc:Loc settings.network}" Classes="h2" />
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Grid.Column="0" Text="{loc:Loc settings.proxy_mode}"
+                       VerticalAlignment="Center" />
+            <ComboBox Grid.Column="1" Width="180"
+                      ItemsSource="{Binding ProxyModes}"
+                      SelectedItem="{Binding ProxyMode}" />
+          </Grid>
+          <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8"
+                IsVisible="{Binding IsProxyManual}">
+            <ComboBox Grid.Column="0" Width="120"
+                      ItemsSource="{Binding ProxySchemes}"
+                      SelectedItem="{Binding ProxyScheme}" />
+            <TextBox Grid.Column="1" Text="{Binding ProxyHost}" PlaceholderText="host" />
+            <NumericUpDown Grid.Column="2" Minimum="1" Maximum="65535"
+                           Value="{Binding ProxyPort}" />
+          </Grid>
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="8" IsVisible="{Binding IsProxyManual}">
+            <TextBox Grid.Column="0" Text="{Binding ProxyUsername}"
+                     PlaceholderText="{loc:Loc settings.proxy_username}" />
+            <TextBox Grid.Column="1" Text="{Binding ProxyPassword}" PasswordChar="•"
+                     PlaceholderText="{loc:Loc settings.proxy_password}" />
+          </Grid>
+          <CheckBox Content="{loc:Loc settings.proxy_clear}"
+                    IsChecked="{Binding ClearProxyPassword}"
+                    IsVisible="{Binding ProxyHasPassword}" />
+          <TextBox Text="{Binding ProxyBypass}"
+                   PlaceholderText="{loc:Loc settings.proxy_bypass}"
+                   IsVisible="{Binding IsProxyManual}" />
+          <TextBox Text="{Binding Impersonate}"
+                   PlaceholderText="{loc:Loc settings.impersonate}" />
+          <StackPanel Orientation="Horizontal" Spacing="10">
+            <Button Command="{Binding TestProxyCommand}">
+              <TextBlock Text="{loc:Loc settings.proxy_test}" />
+            </Button>
+            <TextBlock Text="{Binding ProxyStatus}" Classes="caption" VerticalAlignment="Center" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <Border Classes="card">
+        <StackPanel Spacing="12">
+          <TextBlock Text="{loc:Loc settings.cookies}" Classes="h2" />
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Grid.Column="0" Text="{loc:Loc settings.cookies_mode}"
+                       VerticalAlignment="Center" />
+            <ComboBox Grid.Column="1" Width="180"
+                      ItemsSource="{Binding CookieModes}"
+                      SelectedItem="{Binding CookieMode}" />
+          </Grid>
+          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+            <ComboBox Grid.Column="0" Width="140"
+                      ItemsSource="{Binding Browsers}"
+                      SelectedItem="{Binding CookieBrowser}" />
+            <TextBox Grid.Column="1" Text="{Binding CookieProfile}"
+                     PlaceholderText="{loc:Loc settings.cookies_profile}" />
+            <Button Grid.Column="2" Command="{Binding CollectCookiesCommand}">
+              <TextBlock Text="{loc:Loc settings.cookies_collect}" />
+            </Button>
+          </Grid>
+          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+            <TextBox Grid.Column="0" Text="{Binding NewCookiePath}"
+                     PlaceholderText="{loc:Loc settings.cookies_path}" />
+            <Button Grid.Column="1" Click="OnBrowseCookies">
+              <TextBlock Text="..." />
+            </Button>
+            <Button Grid.Column="2" Command="{Binding ImportCookiesCommand}">
+              <TextBlock Text="{loc:Loc settings.cookies_import}" />
+            </Button>
+          </Grid>
+          <ItemsControl ItemsSource="{Binding CookieJars}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="ipc:CookieJarDto">
+                <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,4">
+                  <StackPanel Grid.Column="0" Spacing="2">
+                    <TextBlock Text="{Binding Source}" />
+                    <TextBlock Text="{Binding CookieCount}" Classes="caption mono" />
+                  </StackPanel>
+                  <Border Grid.Column="1" Classes="pill" Margin="8,0"
+                          IsVisible="{Binding Active}" VerticalAlignment="Center">
+                    <TextBlock Text="{loc:Loc tools.active}" Classes="caption" />
+                  </Border>
+                  <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
+                    <Button Classes="ghost"
+                            Command="{Binding $parent[ItemsControl].((vm:SettingsViewModel)DataContext).UseCookieCommand}"
+                            CommandParameter="{Binding}">
+                      <TextBlock Text="{loc:Loc settings.cookies_use}" Classes="caption" />
+                    </Button>
+                    <Button Classes="ghost danger"
+                            Command="{Binding $parent[ItemsControl].((vm:SettingsViewModel)DataContext).DeleteCookieCommand}"
+                            CommandParameter="{Binding}">
+                      <TextBlock Text="{loc:Loc settings.cookies_delete}" Classes="caption" />
+                    </Button>
+                  </StackPanel>
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <TextBlock Text="{Binding CookieStatus}" Classes="caption" />
+        </StackPanel>
+      </Border>
+
+      <Border Classes="card">
         <StackPanel Spacing="10">
           <TextBlock Text="{loc:Loc settings.manifests}" Classes="h2" />
           <TextBlock Text="{loc:Loc settings.manifests.toolchain}" Classes="caption" />

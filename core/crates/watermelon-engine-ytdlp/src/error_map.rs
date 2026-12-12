@@ -9,7 +9,55 @@ use watermelon_engine_api::EngineError;
 
 const MAX_DETAIL_CHARS: usize = 4000;
 
+/// Removes credentials from a diagnostic line.
+///
+/// yt-dlp echoes request details on failure, including `Cookie` headers and
+/// proxy URLs with user information. The classified message and the detail tail
+/// both reach the UI and the log, so the sanitizer runs before either is built.
+fn sanitize_line(line: &str) -> String {
+    let trimmed = line.trim();
+    if let Some((name, _)) = trimmed.split_once(':') {
+        let normalized = name.trim().to_ascii_lowercase();
+        if matches!(
+            normalized.as_str(),
+            "cookie" | "set-cookie" | "authorization" | "proxy-authorization"
+        ) {
+            return format!("{}: [redacted]", name.trim());
+        }
+    }
+    redact_userinfo(trimmed)
+}
+
+fn redact_userinfo(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(scheme) = rest.find("://") {
+        let after_scheme = scheme + 3;
+        result.push_str(&rest[..after_scheme]);
+        let tail = &rest[after_scheme..];
+        match tail.find('@') {
+            Some(at) if !tail[..at].contains('/') && !tail[..at].contains(char::is_whitespace) => {
+                result.push_str("[redacted]");
+                rest = &tail[at..];
+            }
+            _ => {
+                rest = tail;
+            }
+        }
+    }
+    result.push_str(rest);
+    result
+}
+
+fn sanitize(text: &str) -> String {
+    text.lines()
+        .map(sanitize_line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn classify(stderr: &str, exit_code: Option<i32>) -> EngineError {
+    let stderr = &sanitize(stderr);
     let lowercase = stderr.to_ascii_lowercase();
 
     let kind = if lowercase.contains("http error 429") || lowercase.contains("too many requests") {

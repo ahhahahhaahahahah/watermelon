@@ -12,18 +12,20 @@ use chrono::{DateTime, Utc};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use watermelon_domain::{
-    AppSettings, Artifact, ArtifactKind, DownloadOptions, EngineId, ErrorInfo, Job, JobId,
-    JobManifest, JobState, LibraryEntry, LibraryEntryId, NamingTemplates, OutputRoot, OutputRootId,
-    Profile, ProfileId, SafeRelativePath, Task, TaskId, TaskState, ToolchainRecord,
+    AppSettings, Artifact, ArtifactKind, CookieJar, CookieJarId, CookieJarSource, DownloadOptions,
+    EngineId, ErrorInfo, Job, JobId, JobManifest, JobSource, JobState, LibraryEntry,
+    LibraryEntryId, NamingTemplates, OutputRoot, OutputRootId, Profile, ProfileId,
+    SafeRelativePath, Task, TaskId, TaskState, ToolchainRecord,
 };
 use watermelon_ports::{
-    FinalizeMove, FinalizePlan, FinalizeStore, JobStore, LibraryStore, MaterializationCursor,
-    OutputRootStore, ProfileStore, SettingsStore, StoreError, TaskStore, ToolchainStore,
+    CookieStore, FinalizeMove, FinalizePlan, FinalizeStore, JobStore, LibraryStore,
+    MaterializationCursor, OutputRootStore, ProfileStore, SettingsStore, StoreError, TaskStore,
+    ToolchainStore,
 };
 
 use crate::db::Database;
 
-const JOB_COLUMNS: &str = "id, source_url, engine_id, toolchain_set_id, profile_id, output_root_id, title, state, options_json, manifest_total, materialized_count, created_at, updated_at, error_code, error_message, naming_json";
+const JOB_COLUMNS: &str = "id, source_json, engine_id, toolchain_set_id, profile_id, output_root_id, title, state, options_json, manifest_total, materialized_count, created_at, updated_at, error_code, error_message, naming_json";
 
 const TASK_COLUMNS: &str = "id, job_id, idx, source_id, url, playlist_url, playlist_index, title, uploader, host, state, attempts, error_code, error_message, created_at, updated_at, started_at, finished_at";
 
@@ -85,6 +87,9 @@ where
 }
 
 fn job_from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
+    let source_json: String = row.get(1)?;
+    let source: JobSource =
+        serde_json::from_str(&source_json).map_err(|error| conversion_error(error.to_string()))?;
     let options_json: String = row.get(8)?;
     let options: DownloadOptions =
         serde_json::from_str(&options_json).map_err(|error| conversion_error(error.to_string()))?;
@@ -103,7 +108,7 @@ fn job_from_row(row: &Row<'_>) -> rusqlite::Result<Job> {
     };
     Ok(Job {
         id: parse_id(row.get(0)?)?,
-        source_url: row.get(1)?,
+        source,
         engine_id: EngineId::new(row.get::<_, String>(2)?),
         toolchain_set_id: parse_optional_id(row.get(3)?)?,
         profile_id: parse_optional_id(row.get(4)?)?,
@@ -172,6 +177,7 @@ impl SqliteStore {
 #[async_trait]
 impl JobStore for SqliteStore {
     async fn insert_job(&self, job: &Job, manifest: &JobManifest) -> Result<(), StoreError> {
+        let source_json = serialize(&job.source)?;
         let options_json = serialize(&job.options)?;
         let naming_json = serialize(&job.naming)?;
         let manifest_json = serialize(manifest)?;
@@ -181,10 +187,10 @@ impl JobStore for SqliteStore {
         let transaction = connection.transaction().map_err(db_error)?;
         transaction
             .execute(
-                "INSERT INTO jobs (id, source_url, engine_id, toolchain_set_id, profile_id, output_root_id, title, state, options_json, manifest_total, materialized_count, created_at, updated_at, error_code, error_message, naming_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+                "INSERT INTO jobs (id, source_json, engine_id, toolchain_set_id, profile_id, output_root_id, title, state, options_json, manifest_total, materialized_count, created_at, updated_at, error_code, error_message, naming_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
                 params![
                     job.id.to_string(),
-                    job.source_url,
+                    source_json,
                     job.engine_id.as_str(),
                     job.toolchain_set_id.map(|value| value.to_string()),
                     job.profile_id.map(|value| value.to_string()),
@@ -790,6 +796,82 @@ impl LibraryStore for SqliteStore {
             }
         }
         Ok(result)
+    }
+}
+
+fn cookie_jar_from_row(row: &Row<'_>) -> rusqlite::Result<CookieJar> {
+    let source_json: String = row.get(1)?;
+    let source: CookieJarSource =
+        serde_json::from_str(&source_json).map_err(|error| conversion_error(error.to_string()))?;
+    let domains_json: String = row.get(2)?;
+    let domains: Vec<String> =
+        serde_json::from_str(&domains_json).map_err(|error| conversion_error(error.to_string()))?;
+    Ok(CookieJar {
+        id: parse_id(row.get(0)?)?,
+        source,
+        domains,
+        cookie_count: row.get::<_, i64>(3)? as u32,
+        collected_at: parse_time(&row.get::<_, String>(4)?),
+        expires_at: parse_optional_time(row.get(5)?),
+    })
+}
+
+#[async_trait]
+impl CookieStore for SqliteStore {
+    async fn upsert(&self, jar: &CookieJar) -> Result<(), StoreError> {
+        let source_json = serialize(&jar.source)?;
+        let domains_json = serialize(&jar.domains)?;
+        let connection = self.db.lock()?;
+        connection
+            .execute(
+                "INSERT INTO cookie_jars (id, source_json, domains_json, cookie_count, collected_at, expires_at) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET source_json = excluded.source_json, domains_json = excluded.domains_json, cookie_count = excluded.cookie_count, collected_at = excluded.collected_at, expires_at = excluded.expires_at",
+                params![
+                    jar.id.to_string(),
+                    source_json,
+                    domains_json,
+                    jar.cookie_count as i64,
+                    jar.collected_at.to_rfc3339(),
+                    jar.expires_at.map(|value| value.to_rfc3339()),
+                ],
+            )
+            .map_err(db_error)?;
+        Ok(())
+    }
+
+    async fn get(&self, id: CookieJarId) -> Result<Option<CookieJar>, StoreError> {
+        let connection = self.db.lock()?;
+        connection
+            .query_row(
+                "SELECT id, source_json, domains_json, cookie_count, collected_at, expires_at FROM cookie_jars WHERE id = ?1",
+                params![id.to_string()],
+                cookie_jar_from_row,
+            )
+            .optional()
+            .map_err(db_error)
+    }
+
+    async fn list(&self) -> Result<Vec<CookieJar>, StoreError> {
+        let connection = self.db.lock()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT id, source_json, domains_json, cookie_count, collected_at, expires_at FROM cookie_jars ORDER BY collected_at DESC",
+            )
+            .map_err(db_error)?;
+        let rows = statement
+            .query_map([], cookie_jar_from_row)
+            .map_err(db_error)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)
+    }
+
+    async fn delete(&self, id: CookieJarId) -> Result<(), StoreError> {
+        let connection = self.db.lock()?;
+        connection
+            .execute(
+                "DELETE FROM cookie_jars WHERE id = ?1",
+                params![id.to_string()],
+            )
+            .map_err(db_error)?;
+        Ok(())
     }
 }
 

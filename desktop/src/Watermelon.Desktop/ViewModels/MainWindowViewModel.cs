@@ -111,6 +111,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         await Library.LoadAsync(cancellationToken).ConfigureAwait(false);
         await Tools.LoadAsync(cancellationToken).ConfigureAwait(false);
         await Settings.LoadRootsAsync().ConfigureAwait(false);
+        await Settings.LoadCookiesAsync().ConfigureAwait(false);
         await Diagnostics.LoadAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -130,6 +131,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             Settings.Apply(snapshot.Settings ?? new SettingsDto());
             _theme.Apply(snapshot.Settings?.Theme ?? "system");
+            _ = Settings.LoadCookiesAsync();
             if (snapshot.Toolchain is null)
             {
                 Banner = Localizer.Instance["status.toolchain_missing"];
@@ -150,6 +152,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             Add.HandleEvent(value);
             Library.HandleEvent(value);
             Tools.HandleEvent(value);
+            if (value.KindCase == Event.KindOneofCase.SettingsChanged)
+            {
+                var settings = value.SettingsChanged.Settings;
+                if (settings is not null)
+                {
+                    Settings.Apply(settings);
+                    _theme.Apply(settings.Theme);
+                }
+            }
             if (value.KindCase == Event.KindOneofCase.Warning)
             {
                 Banner = $"{value.Warning.Code}: {value.Warning.Message}";

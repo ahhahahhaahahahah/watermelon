@@ -6,16 +6,18 @@
 use std::collections::BTreeMap;
 
 use watermelon_domain::{
-    AppSettings, Artifact, CookieSource, DownloadOptions, Job, JobManifest, JobProgress,
-    LibraryEntry, MediaItem, NamingTemplates, Profile, Task, TaskProgress, ToolchainRecord,
+    AppSettings, Artifact, CookieJar, CookieMode, CookieSettings, DownloadOptions, Job,
+    JobManifest, JobProgress, LibraryEntry, MediaItem, NamingTemplates, NetworkSettings, Profile,
+    ProxyEndpoint, ProxyMode, ProxyScheme, ProxySettings, Task, TaskProgress, ToolchainRecord,
 };
 use watermelon_ipc::proto::{
-    probe_event_dto, ArtifactDto, DownloadOptionsDto, ErrorDto, JobDto, JobProgressDto,
-    LibraryEntryDto, LogsDto, NamingTemplatesDto, ProbeEventDto, ProbeFinishedEventDto,
-    ProbeItemDto, ProbeItemEventDto, ProbeProgressEventDto, ProfileDto, SettingsDto, TaskDto,
-    TaskProgressDto, ToolchainComponentDto, ToolchainDto,
+    probe_event_dto, ArtifactDto, CookieJarDto, DownloadOptionsDto, ErrorDto, JobDto,
+    JobProgressDto, LibraryEntryDto, LogsDto, NamingTemplatesDto, NetworkProxyDto,
+    NetworkSettingsDto, NetworkTestDto, ProbeEventDto, ProbeFinishedEventDto, ProbeItemDto,
+    ProbeItemEventDto, ProbeProgressEventDto, ProfileDto, SettingsDto, TaskDto, TaskProgressDto,
+    ToolchainComponentDto, ToolchainDto,
 };
-use watermelon_ports::ProbeEvent;
+use watermelon_ports::{ProbeEvent, ProxyTest};
 
 fn error_to_dto(error: &watermelon_domain::ErrorInfo) -> ErrorDto {
     ErrorDto {
@@ -27,11 +29,6 @@ fn error_to_dto(error: &watermelon_domain::ErrorInfo) -> ErrorDto {
 }
 
 pub fn options_to_dto(options: &DownloadOptions) -> DownloadOptionsDto {
-    let (cookie_source_kind, cookie_source_value) = match &options.cookies {
-        CookieSource::None => ("none".to_string(), String::new()),
-        CookieSource::Browser(name) => ("browser".to_string(), name.clone()),
-        CookieSource::File(path) => ("file".to_string(), path.clone()),
-    };
     DownloadOptionsDto {
         format_preset: options.format_preset.as_str().to_string(),
         format_id: options.format_id.clone().unwrap_or_default(),
@@ -53,10 +50,6 @@ pub fn options_to_dto(options: &DownloadOptions) -> DownloadOptionsDto {
             watermelon_domain::SponsorBlockMode::Remove => "remove",
         }
         .to_string(),
-        cookie_source_kind,
-        cookie_source_value,
-        proxy: options.proxy.clone().unwrap_or_default(),
-        impersonate: options.impersonate.clone().unwrap_or_default(),
         rate_limit_kib: options.rate_limit_kib.unwrap_or(0),
         has_rate_limit: options.rate_limit_kib.is_some(),
         retries: options.retries,
@@ -99,25 +92,6 @@ pub fn options_from_dto(dto: &DownloadOptionsDto) -> DownloadOptions {
             "remove" => watermelon_domain::SponsorBlockMode::Remove,
             _ => watermelon_domain::SponsorBlockMode::Disabled,
         },
-        cookies: match dto.cookie_source_kind.as_str() {
-            "browser" if !dto.cookie_source_value.is_empty() => {
-                CookieSource::Browser(dto.cookie_source_value.clone())
-            }
-            "file" if !dto.cookie_source_value.is_empty() => {
-                CookieSource::File(dto.cookie_source_value.clone())
-            }
-            _ => CookieSource::None,
-        },
-        proxy: if dto.proxy.is_empty() {
-            None
-        } else {
-            Some(dto.proxy.clone())
-        },
-        impersonate: if dto.impersonate.is_empty() {
-            None
-        } else {
-            Some(dto.impersonate.clone())
-        },
         rate_limit_kib: if dto.has_rate_limit {
             Some(dto.rate_limit_kib)
         } else {
@@ -138,7 +112,7 @@ pub fn options_from_dto(dto: &DownloadOptionsDto) -> DownloadOptions {
 pub fn job_to_dto(job: &Job, progress: Option<&JobProgress>) -> JobDto {
     JobDto {
         id: job.id.to_string(),
-        source_url: job.source_url.clone(),
+        source: job.source.display(),
         engine_id: job.engine_id.as_str().to_string(),
         title: job.title.clone(),
         state: job.state.as_str().to_string(),
@@ -277,6 +251,119 @@ pub fn settings_to_dto(settings: &AppSettings) -> SettingsDto {
             .default_output_root
             .map(|value| value.to_string())
             .unwrap_or_default(),
+        network: Some(network_to_dto(&settings.network)),
+    }
+}
+
+pub fn network_to_dto(network: &NetworkSettings) -> NetworkSettingsDto {
+    NetworkSettingsDto {
+        proxy: Some(proxy_settings_to_dto(&network.proxy)),
+        cookie_mode: network.cookies.mode.as_str().to_string(),
+        cookie_jar_id: network
+            .cookies
+            .jar_id
+            .map(|id| id.to_string())
+            .unwrap_or_default(),
+        impersonate: network.impersonate.clone().unwrap_or_default(),
+    }
+}
+
+fn proxy_settings_to_dto(proxy: &ProxySettings) -> NetworkProxyDto {
+    let endpoint = proxy.endpoint.as_ref();
+    NetworkProxyDto {
+        mode: proxy.mode.as_str().to_string(),
+        scheme: endpoint
+            .map(|endpoint| endpoint.scheme.as_str().to_string())
+            .unwrap_or_default(),
+        host: endpoint
+            .map(|endpoint| endpoint.host.clone())
+            .unwrap_or_default(),
+        port: endpoint.map(|endpoint| endpoint.port as u32).unwrap_or(0),
+        username: endpoint
+            .and_then(|endpoint| endpoint.username.clone())
+            .unwrap_or_default(),
+        has_password: endpoint
+            .map(|endpoint| endpoint.has_password)
+            .unwrap_or(false),
+        bypass: proxy.bypass.clone(),
+    }
+}
+
+pub fn network_from_dto(dto: &NetworkSettingsDto) -> NetworkSettings {
+    let proxy_dto = dto.proxy.as_ref();
+    let mode = proxy_dto
+        .and_then(|proxy| ProxyMode::parse(&proxy.mode))
+        .unwrap_or_default();
+    let bypass = proxy_dto
+        .map(|proxy| {
+            proxy
+                .bypass
+                .iter()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    NetworkSettings {
+        proxy: ProxySettings {
+            mode,
+            endpoint: proxy_dto.and_then(proxy_endpoint_from_dto),
+            bypass,
+        },
+        cookies: CookieSettings {
+            mode: CookieMode::parse(&dto.cookie_mode).unwrap_or_default(),
+            jar_id: dto.cookie_jar_id.parse().ok(),
+        },
+        impersonate: if dto.impersonate.trim().is_empty() {
+            None
+        } else {
+            Some(dto.impersonate.trim().to_string())
+        },
+    }
+}
+
+/// Builds a proxy endpoint from wire fields, regardless of the mode.
+pub fn proxy_endpoint_from_dto(dto: &NetworkProxyDto) -> Option<ProxyEndpoint> {
+    let host = dto.host.trim();
+    if host.is_empty() || dto.port == 0 || dto.port > u16::MAX as u32 {
+        return None;
+    }
+    Some(ProxyEndpoint {
+        scheme: ProxyScheme::parse(&dto.scheme).unwrap_or(ProxyScheme::Http),
+        host: host.to_string(),
+        port: dto.port as u16,
+        username: if dto.username.trim().is_empty() {
+            None
+        } else {
+            Some(dto.username.trim().to_string())
+        },
+        has_password: dto.has_password,
+    })
+}
+
+pub fn proxy_test_to_dto(test: &ProxyTest) -> NetworkTestDto {
+    NetworkTestDto {
+        ok: test.ok,
+        latency_ms: test.latency_ms,
+        status: test.status.map(u32::from).unwrap_or(0),
+        has_status: test.status.is_some(),
+        error: test.error.clone().unwrap_or_default(),
+    }
+}
+
+pub fn cookie_jar_to_dto(jar: &CookieJar, active: bool) -> CookieJarDto {
+    CookieJarDto {
+        id: jar.id.to_string(),
+        source: jar.source.describe(),
+        domains: jar.domains.clone(),
+        cookie_count: jar.cookie_count,
+        collected_at: jar.collected_at.to_rfc3339(),
+        expires_at: jar
+            .expires_at
+            .map(|value| value.to_rfc3339())
+            .unwrap_or_default(),
+        has_expires_at: jar.expires_at.is_some(),
+        active,
     }
 }
 
@@ -313,6 +400,11 @@ pub fn settings_from_dto(dto: &SettingsDto) -> AppSettings {
         keep_toolchain_sets: dto.keep_toolchain_sets.max(1),
         log_retention_days: dto.log_retention_days.max(1),
         default_output_root: dto.default_output_root_id.parse().ok(),
+        network: dto
+            .network
+            .as_ref()
+            .map(network_from_dto)
+            .unwrap_or_default(),
     }
 }
 

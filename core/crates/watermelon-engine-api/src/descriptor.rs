@@ -16,6 +16,7 @@ pub struct EngineDescriptor {
     pub required_capabilities: Vec<Capability>,
     pub optional_capabilities: Vec<Capability>,
     pub supports_probe: bool,
+    pub supports_search: bool,
     pub supports_playlists: bool,
     pub supports_subtitles: bool,
     pub supports_thumbnails: bool,

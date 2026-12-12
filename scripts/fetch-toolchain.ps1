@@ -1,7 +1,8 @@
 ﻿param(
     [string]$Artifacts = '',
     [string]$Config = '',
-    [string]$GitHubToken = ''
+    [string]$GitHubToken = '',
+    [switch]$Update
 )
 
 # Resolves, downloads and normalizes the managed toolchain artifacts.
@@ -194,8 +195,44 @@ if (-not $script:GitHubToken) {
     Write-Step 'GitHub token is not available; anonymous API requests are limited to 60 per hour'
 }
 
+New-Item -ItemType Directory -Force -Path $Artifacts, $downloads | Out-Null
+
+# A published lock is the source of truth. Without `-Update` the script only
+# verifies that the artifacts on disk still match it, so two builds of the same
+# application version always ship the same bytes and no upstream release can
+# change the set silently. `-Update` is the only way to move versions.
+$repoLockPath = Join-Path $PSScriptRoot 'toolchain-lock.json'
+if ((Test-Path $repoLockPath) -and -not $Update) {
+    $existingLock = Get-Content -Path $repoLockPath -Raw | ConvertFrom-Json
+    $changed = @()
+    foreach ($component in $existingLock.components) {
+        $path = Join-Path $Artifacts $component.file
+        if (-not (Test-Path $path)) { $changed += $component.file; continue }
+        if ((Get-Sha256 $path) -ne $component.sha256) { $changed += $component.file }
+    }
+    foreach ($package in $existingLock.packages) {
+        $path = Join-Path $Artifacts $package.file
+        if (-not (Test-Path $path)) { $changed += $package.file; continue }
+        if ((Get-Sha256 $path) -ne $package.sha256) { $changed += $package.file }
+    }
+    if ($changed.Count -gt 0) {
+        throw "toolchain artifacts do not match the lock: $($changed -join ', '). Run the script with -Update to rebuild them."
+    }
+    $lockPath = Join-Path $Artifacts 'toolchain-lock.json'
+    Copy-Item -Force $repoLockPath $lockPath
+    Write-Step "Toolchain artifacts match $repoLockPath"
+    Write-Step "Artifacts: $Artifacts"
+    exit 0
+}
+
+if ($Update) {
+    # Release metadata is cached for twelve hours. An update run must see the
+    # newest upstream release, so the cache is discarded first.
+    Get-ChildItem -Path $downloads -Filter 'release-*.json' -File -ErrorAction SilentlyContinue | Remove-Item -Force
+}
+
 Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force -Path $Artifacts, $work, $downloads | Out-Null
+New-Item -ItemType Directory -Force -Path $work | Out-Null
 
 Write-Step 'Resolving Python'
 $pythonRelease = Get-Release -Repository $settings.python.repository
@@ -352,6 +389,8 @@ $components = @(
         archive_root = 'python'
         license = $settings.python.license
         source_url = $settings.python.source_url
+        download_url = $pythonAsset.browser_download_url
+        source_sha256 = (Get-Sha256 $pythonArchive)
     },
     [ordered]@{
         id = 'ffmpeg'
@@ -364,6 +403,8 @@ $components = @(
         archive_root = 'ffmpeg'
         license = $settings.ffmpeg.license
         source_url = $settings.ffmpeg.source_url
+        download_url = $ffmpegAsset.browser_download_url
+        source_sha256 = (Get-Sha256 $ffmpegArchive)
     },
     [ordered]@{
         id = 'deno'
@@ -376,6 +417,8 @@ $components = @(
         archive_root = 'deno'
         license = $settings.deno.license
         source_url = $settings.deno.source_url
+        download_url = $denoAsset.browser_download_url
+        source_sha256 = (Get-Sha256 $denoArchive)
     },
     [ordered]@{
         id = 'aria2c'
@@ -388,6 +431,8 @@ $components = @(
         archive_root = 'aria2c'
         license = $settings.aria2.license
         source_url = $settings.aria2.source_url
+        download_url = $ariaAsset.browser_download_url
+        source_sha256 = (Get-Sha256 $ariaArchive)
     }
 )
 

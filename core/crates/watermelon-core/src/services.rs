@@ -3,7 +3,10 @@
 use std::sync::Arc;
 
 use chrono::Utc;
-use watermelon_domain::{JobState, OutputRoot, OutputRootId, Profile, TaskState, ToolchainRecord};
+use watermelon_domain::{
+    check_version, Capability, JobState, OutputRoot, OutputRootId, Profile, TaskState,
+    ToolchainRecord, VersionCompatibility,
+};
 use watermelon_ports::{CoreEvent, CoreWarning, EventBus, LogEntry, LogLevel};
 use watermelon_toolchain::{InstallProgress, ToolchainManifest};
 
@@ -63,6 +66,41 @@ pub async fn ensure_defaults(context: &CoreContext) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks whether the engine version in a toolchain set is inside the range the
+/// adapter was built for.
+///
+/// The toolchain channel moves independently of the application. A version
+/// below the minimum lacks features the adapter calls; a version above the
+/// tested one has behavior the adapter was never validated against. Both are
+/// rejected before a set is installed or activated.
+pub fn toolchain_compatibility(
+    context: &CoreContext,
+    manifest: &ToolchainManifest,
+) -> VersionCompatibility {
+    let Some(descriptor) = context
+        .engines
+        .descriptors()
+        .iter()
+        .find(|descriptor| {
+            descriptor
+                .required_capabilities
+                .contains(&Capability::YtDlp)
+        })
+        .cloned()
+    else {
+        return VersionCompatibility::Compatible;
+    };
+    let installed = manifest
+        .python_package("yt-dlp")
+        .map(|package| package.version.clone())
+        .unwrap_or_default();
+    check_version(
+        &installed,
+        &descriptor.min_tool_version,
+        &descriptor.tested_tool_version,
+    )
+}
+
 /// Loads the active toolchain record and resolves its paths.
 pub async fn load_active_toolchain(
     context: &CoreContext,
@@ -78,6 +116,23 @@ pub async fn load_active_toolchain(
 
     let manifest: ToolchainManifest =
         serde_json::from_str(&record.manifest_json).map_err(|error| error.to_string())?;
+    let compatibility = toolchain_compatibility(context, &manifest);
+    if !compatibility.is_compatible() {
+        context.logger.log(
+            LogEntry::new(
+                LogLevel::Error,
+                "toolchain",
+                "active toolchain is not compatible with this application",
+            )
+            .field("code", compatibility.code())
+            .field("detail", compatibility.message()),
+        );
+        context.events.publish(CoreEvent::Warning(CoreWarning {
+            code: compatibility.code().to_string(),
+            message: compatibility.message(),
+        }));
+        return Ok(None);
+    }
     let resolver = context.toolchain.resolver();
     let Some((paths, capabilities)) = resolver.resolve(&record.set_id, &manifest) else {
         context.logger.log(LogEntry::new(
@@ -191,10 +246,24 @@ pub async fn install_toolchain(
         progress_bus.publish(event);
     });
 
+    let (manifest, raw, _signature) = context
+        .toolchain
+        .fetch_manifest(manifest_url)
+        .await
+        .map_err(|error| error.to_string())?;
+    let compatibility = toolchain_compatibility(context, &manifest);
+    if !compatibility.is_compatible() {
+        return Err(format!(
+            "{}: {}",
+            compatibility.code(),
+            compatibility.message()
+        ));
+    }
     let installed = context
         .toolchain
-        .install(
-            manifest_url,
+        .install_manifest(
+            manifest,
+            raw,
             tokio_util::sync::CancellationToken::new(),
             sink,
         )
@@ -242,6 +311,14 @@ pub async fn activate_toolchain(
 
     let manifest: ToolchainManifest =
         serde_json::from_str(&record.manifest_json).map_err(|error| error.to_string())?;
+    let compatibility = toolchain_compatibility(context, &manifest);
+    if !compatibility.is_compatible() {
+        return Err(format!(
+            "{}: {}",
+            compatibility.code(),
+            compatibility.message()
+        ));
+    }
     let report = context.toolchain.check_installed(&manifest, set_id).await?;
     if !report.healthy {
         context

@@ -10,4 +10,5 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 windows.workspace = true
+watermelon-domain = { path = "../watermelon-domain" }
 watermelon-ports = { path = "../watermelon-ports" }

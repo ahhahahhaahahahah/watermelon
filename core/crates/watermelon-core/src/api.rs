@@ -14,14 +14,17 @@ use tokio::sync::{mpsc, Mutex};
 use tokio_util::sync::CancellationToken;
 use watermelon_application::{build_job, BuildJobParams};
 use watermelon_domain::{
-    render_path, AppSettings, Job, JobId, JobState, LibraryEntryId, OutputRoot, OutputRootId,
-    Profile, ProfileId, SafeRelativePath, TemplateContext,
+    render_path, AppSettings, CookieBrowser, CookieJarId, Job, JobId, JobSource, JobState,
+    LibraryEntryId, OutputRoot, OutputRootId, Profile, ProfileId, SafeRelativePath,
+    TemplateContext,
 };
 use watermelon_ipc::proto::request;
 use watermelon_ipc::proto::{
-    response, EmptyResponse, ErrorDto, JobDto, JobListDto, LibraryEntryDto, LibraryListDto,
-    LogsDto, NamingPreviewDto, OutputRootDto, OutputRootListDto, ProbeStartedDto, ProfileListDto,
-    Request, Response, SnapshotDto, SystemInfoDto, TaskDto, TaskListDto, ToolchainListDto,
+    probe_run_request, response, CookieJarListDto, CookiesCollectRequest, CookiesImportRequest,
+    EmptyResponse, ErrorDto, JobDto, JobListDto, LibraryEntryDto, LibraryListDto, LogsDto,
+    NamingPreviewDto, NetworkTestRequest, OutputRootDto, OutputRootListDto, ProbeStartedDto,
+    ProfileListDto, Request, Response, SnapshotDto, SystemInfoDto, TaskDto, TaskListDto,
+    ToolchainListDto,
 };
 use watermelon_ipc::{CoreEventBus, RequestHandler};
 use watermelon_ports::{CoreEvent, EventBus, LogEntry, LogLevel};
@@ -30,6 +33,7 @@ use watermelon_toolchain::ToolchainManifest;
 use crate::context::CoreContext;
 use crate::events::DomainEventBus;
 use crate::mapping;
+use crate::network::{active_jar_id, ProxyPasswordUpdate};
 use crate::probe::ProbeService;
 use crate::scheduler::SchedulerCommand;
 use crate::services;
@@ -385,6 +389,11 @@ impl RequestHandler for ApiService {
             }
             request::Kind::ToolsRemove(payload) => self.tools_remove(&payload.set_id).await,
             request::Kind::ToolsCheck(payload) => self.tools_check(&payload.set_id).await,
+            request::Kind::NetworkTest(payload) => self.network_test(payload).await,
+            request::Kind::CookiesList(_) => self.cookies_response().await,
+            request::Kind::CookiesCollect(payload) => self.cookies_collect(payload).await,
+            request::Kind::CookiesImport(payload) => self.cookies_import(payload).await,
+            request::Kind::CookiesDelete(payload) => self.cookies_delete(payload.jar_id).await,
             request::Kind::LogsTail(payload) => {
                 match self
                     .context
@@ -581,10 +590,18 @@ impl ApiService {
         if let Err(error) = options.validate() {
             return Self::error(error.code(), error.to_string());
         }
-        if payload.url.trim().is_empty() {
-            return Self::error("request.invalid_url", "url is empty");
+        let source = match payload.source {
+            Some(probe_run_request::Source::Url(url)) => JobSource::Url { url },
+            Some(probe_run_request::Source::Search(search)) => JobSource::Search {
+                query: search.query,
+                limit: search.limit,
+            },
+            None => return Self::error("request.invalid_source", "source is missing"),
+        };
+        if let Err(error) = source.validate() {
+            return Self::error(error.code(), error.to_string());
         }
-        match self.probes.start(payload.url, options).await {
+        match self.probes.start(source, options).await {
             Ok(probe_id) => Self::ok(response::Kind::ProbeStarted(ProbeStartedDto {
                 probe_id: probe_id.to_string(),
             })),
@@ -642,7 +659,7 @@ impl ApiService {
         };
 
         let draft = match build_job(BuildJobParams {
-            source_url: session.url.clone(),
+            source: session.source.clone(),
             engine_id: session.engine_id.clone(),
             toolchain_set_id: self
                 .context
@@ -834,14 +851,29 @@ impl ApiService {
         let Some(dto) = payload.settings else {
             return Self::error("request.empty_payload", "settings are missing");
         };
-        let settings: AppSettings = mapping::settings_from_dto(&dto);
+        let mut settings: AppSettings = mapping::settings_from_dto(&dto);
         if let Err(error) = settings.validate() {
             return Self::error(error.code(), error.to_string());
         }
+        let password = if payload.clear_proxy_password {
+            ProxyPasswordUpdate::Clear
+        } else if payload.proxy_password.is_empty() {
+            ProxyPasswordUpdate::Unchanged
+        } else {
+            ProxyPasswordUpdate::Set(payload.proxy_password)
+        };
+        settings.network = match self.context.network.apply(settings.network, password).await {
+            Ok(network) => network,
+            Err(error) => return Self::error("settings.network", error),
+        };
         if let Err(error) = self.context.settings.save(&settings).await {
             return Self::error("store.error", error.to_string());
         }
         let _ = self.context.reload_settings().await;
+        self.context.network.notify_changed();
+        self.context
+            .events
+            .publish(CoreEvent::SettingsChanged(settings.clone()));
         Self::ok(response::Kind::Settings(mapping::settings_to_dto(
             &settings,
         )))
@@ -988,6 +1020,106 @@ impl ApiService {
                 Self::ok(response::Kind::Tools(self.toolchain_list().await))
             }
             Err(error) => Self::error("toolchain.check_failed", error),
+        }
+    }
+
+    async fn network_test(&self, payload: NetworkTestRequest) -> Response {
+        let Some(proxy) = payload.proxy.as_ref() else {
+            return Self::error("request.empty_payload", "proxy is missing");
+        };
+        let endpoint = mapping::proxy_endpoint_from_dto(proxy);
+        if let Some(endpoint) = &endpoint {
+            if let Err(error) = endpoint.validate() {
+                return Self::error(error.code(), error.to_string());
+            }
+        }
+        let password = if payload.password.is_empty() {
+            None
+        } else {
+            Some(payload.password.as_str())
+        };
+        let result = self.context.network.test(endpoint.as_ref(), password).await;
+        Self::ok(response::Kind::NetworkTest(mapping::proxy_test_to_dto(
+            &result,
+        )))
+    }
+
+    async fn cookies_response(&self) -> Response {
+        let active = active_jar_id(&self.context).await;
+        let jars = self.context.network.list().await.unwrap_or_default();
+        Self::ok(response::Kind::Cookies(CookieJarListDto {
+            jars: jars
+                .iter()
+                .map(|jar| mapping::cookie_jar_to_dto(jar, active == Some(jar.id)))
+                .collect(),
+            active_jar_id: active.map(|id| id.to_string()).unwrap_or_default(),
+        }))
+    }
+
+    async fn cookies_collect(&self, payload: CookiesCollectRequest) -> Response {
+        let Some(browser) = CookieBrowser::parse(payload.browser.trim()) else {
+            return Self::error("cookies.invalid_browser", "unknown browser");
+        };
+        let profile = if payload.profile.trim().is_empty() {
+            None
+        } else {
+            Some(payload.profile.trim())
+        };
+        let capabilities = self
+            .context
+            .active_toolchain()
+            .await
+            .map(|state| state.capabilities)
+            .unwrap_or_default();
+        let Some(engine) = self.context.engines.resolve_for(None, &capabilities) else {
+            return Self::error("toolchain.not_ready", "no engine is available");
+        };
+        if !engine.descriptor().supports_cookies || engine.cookie_browsers().is_empty() {
+            return Self::error(
+                "cookies.unsupported",
+                "the active engine cannot read browser cookies",
+            );
+        }
+        let Some(engine_context) = self
+            .context
+            .engine_context_for(&engine.descriptor().id, CancellationToken::new())
+            .await
+        else {
+            return Self::error("toolchain.not_ready", "no active toolchain");
+        };
+        match self
+            .context
+            .network
+            .collect(engine.as_ref(), &engine_context, browser, profile)
+            .await
+        {
+            Ok(_) => self.cookies_response().await,
+            Err(error) => Self::error("cookies.collect_failed", error),
+        }
+    }
+
+    async fn cookies_import(&self, payload: CookiesImportRequest) -> Response {
+        if payload.path.trim().is_empty() {
+            return Self::error("cookies.invalid_path", "path is empty");
+        }
+        match self
+            .context
+            .network
+            .import(&self.context.fs, payload.path.trim())
+            .await
+        {
+            Ok(_) => self.cookies_response().await,
+            Err(error) => Self::error("cookies.import_failed", error),
+        }
+    }
+
+    async fn cookies_delete(&self, jar_id: String) -> Response {
+        let Ok(id) = jar_id.parse::<CookieJarId>() else {
+            return Self::error("request.invalid_id", "cookie jar id is malformed");
+        };
+        match self.context.network.delete(id).await {
+            Ok(()) => self.cookies_response().await,
+            Err(error) => Self::error("cookies.delete_failed", error),
         }
     }
 

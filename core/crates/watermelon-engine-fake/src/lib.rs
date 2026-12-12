@@ -32,6 +32,7 @@ impl FakeEngine {
                 required_capabilities: Vec::new(),
                 optional_capabilities: Vec::new(),
                 supports_probe: true,
+                supports_search: true,
                 supports_playlists: false,
                 supports_subtitles: false,
                 supports_thumbnails: false,
@@ -85,7 +86,7 @@ impl Engine for FakeEngine {
         _context: EngineContext,
         sink: SharedSink,
     ) -> Result<ProbeOutcome, EngineError> {
-        let single = item(0, &request.url);
+        let single = item(0, &request.source.display());
         sink.emit(EngineEvent::ProbeItem {
             item: single.clone(),
             received: 1,

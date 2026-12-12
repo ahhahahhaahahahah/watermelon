@@ -11,6 +11,7 @@ use url::Url;
 
 use crate::error::DomainError;
 use crate::ids::OutputRootId;
+use crate::network::NetworkSettings;
 
 /// Repository slug that owns the release channel.
 ///
@@ -81,6 +82,7 @@ pub struct AppSettings {
     pub keep_toolchain_sets: u32,
     pub log_retention_days: u32,
     pub default_output_root: Option<OutputRootId>,
+    pub network: NetworkSettings,
 }
 
 impl Default for AppSettings {
@@ -101,6 +103,7 @@ impl Default for AppSettings {
             keep_toolchain_sets: 3,
             log_retention_days: 14,
             default_output_root: None,
+            network: NetworkSettings::default(),
         }
     }
 }
@@ -145,6 +148,7 @@ impl AppSettings {
         }
         validate_manifest_url(&self.toolchain_manifest_url, "toolchain_manifest_url")?;
         validate_manifest_url(&self.update_manifest_url, "update_manifest_url")?;
+        self.network.validate()?;
         Ok(())
     }
 }

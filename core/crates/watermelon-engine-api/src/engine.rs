@@ -3,7 +3,10 @@
 use std::path::PathBuf;
 
 use async_trait::async_trait;
-use watermelon_domain::{DownloadOptions, EngineHealth, JobId, JobManifest, MediaItem, TaskId};
+use watermelon_domain::{
+    CookieBrowser, DownloadOptions, EngineErrorKind, EngineHealth, JobId, JobManifest, JobSource,
+    MediaItem, TaskId,
+};
 
 use crate::context::EngineContext;
 use crate::descriptor::EngineDescriptor;
@@ -12,7 +15,7 @@ use crate::events::SharedSink;
 
 #[derive(Debug, Clone)]
 pub struct ProbeRequest {
-    pub url: String,
+    pub source: JobSource,
     pub options: DownloadOptions,
     pub max_items: u32,
 }
@@ -65,4 +68,29 @@ pub trait Engine: Send + Sync {
         context: EngineContext,
         sink: SharedSink,
     ) -> Result<DownloadOutcome, EngineError>;
+
+    /// Browsers this engine can read cookies from.
+    ///
+    /// An engine that returns an empty list does not offer cookie collection;
+    /// the UI hides the action instead of calling an unsupported method.
+    fn cookie_browsers(&self) -> Vec<CookieBrowser> {
+        Vec::new()
+    }
+
+    /// Reads cookies from a browser and returns them in Netscape format.
+    ///
+    /// The core parses and stores the result itself, so the engine never
+    /// decides where a secret lives.
+    async fn extract_cookies(
+        &self,
+        browser: CookieBrowser,
+        profile: Option<&str>,
+        context: &EngineContext,
+    ) -> Result<String, EngineError> {
+        let _ = (browser, profile, context);
+        Err(EngineError::new(
+            EngineErrorKind::Cookies,
+            "this engine cannot read browser cookies",
+        ))
+    }
 }

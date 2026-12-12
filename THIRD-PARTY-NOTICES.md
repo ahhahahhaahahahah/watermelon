@@ -6,15 +6,25 @@ they are not linked into the Watermelon binaries.
 
 ## Managed toolchain
 
-| Component | License | Source |
-| --- | --- | --- |
-| Python (python-build-standalone) | PSF-2.0 | https://github.com/astral-sh/python-build-standalone |
-| yt-dlp | Unlicense | https://github.com/yt-dlp/yt-dlp |
-| curl_cffi | MIT | https://github.com/lexiforest/curl_cffi |
-| mutagen | GPL-2.0-or-later | https://github.com/quodlibet/mutagen |
-| Deno | MIT | https://github.com/denoland/deno |
-| aria2 | GPL-2.0-or-later | https://github.com/aria2/aria2 |
-| ffmpeg | GPL-2.0-or-later | https://ffmpeg.org |
+The table is generated from `scripts/toolchain-lock.json`, so it always
+matches the exact set the application installs.
+
+| Component | Version | License | Source |
+| --- | --- | --- | --- |
+| python | 3.13.18 | PSF-2.0 | https://github.com/astral-sh/python-build-standalone |
+| ffmpeg | n9.1-34-g0cad0744d7-20261212 | GPL-2.0-or-later | https://github.com/BtbN/FFmpeg-Builds |
+| deno | 2.9.9 | MIT | https://github.com/denoland/deno |
+| aria2c | 1.37.0 | GPL-2.0-or-later | https://github.com/aria2/aria2 |
+| brotli | 1.2.1 | MIT | https://github.com/google/brotli |
+| certifi | 2026.11.20 | MPL-2.0 | https://github.com/certifi/python-certifi |
+| cffi | 2.1.1 | MIT | https://github.com/python-cffi/cffi |
+| curl_cffi | 0.17.1 | MIT | https://github.com/lexiforest/curl_cffi |
+| mutagen | 1.48.1 | GPL-2.0-or-later | https://github.com/quodlibet/mutagen |
+| pycparser | 3.12 | BSD-3-Clause | https://github.com/eliben/pycparser |
+| pycryptodomex | 3.24.2 | BSD-2-Clause | https://github.com/Legrandin/pycryptodome |
+| PySocks | 1.7.1 | BSD-2-Clause | https://github.com/Anorov/PySocks |
+| websockets | 17.4 | BSD-3-Clause | https://github.com/python-websockets/websockets |
+| yt-dlp | 2026.12.06 | Unlicense | https://github.com/yt-dlp/yt-dlp |
 
 ## Rust crates
 

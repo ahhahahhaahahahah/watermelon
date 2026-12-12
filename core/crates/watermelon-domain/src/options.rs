@@ -4,7 +4,6 @@
 //! model and the engine adapter maps them to its own syntax.
 
 use serde::{Deserialize, Serialize};
-use url::Url;
 
 use crate::error::DomainError;
 use crate::ids::OutputRootId;
@@ -121,15 +120,6 @@ impl AudioFormat {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "kind", content = "value")]
-pub enum CookieSource {
-    #[default]
-    None,
-    Browser(String),
-    File(String),
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SponsorBlockMode {
@@ -173,9 +163,6 @@ pub struct DownloadOptions {
     pub embed_metadata: bool,
     pub embed_chapters: bool,
     pub sponsorblock: SponsorBlockMode,
-    pub cookies: CookieSource,
-    pub proxy: Option<String>,
-    pub impersonate: Option<String>,
     pub rate_limit_kib: Option<u32>,
     pub retries: u32,
     pub concurrent_fragments: u32,
@@ -198,9 +185,6 @@ impl Default for DownloadOptions {
             embed_metadata: true,
             embed_chapters: false,
             sponsorblock: SponsorBlockMode::Disabled,
-            cookies: CookieSource::None,
-            proxy: None,
-            impersonate: None,
             rate_limit_kib: None,
             retries: 3,
             concurrent_fragments: 1,
@@ -213,19 +197,6 @@ impl Default for DownloadOptions {
 impl DownloadOptions {
     /// Validates user supplied values before a job is created.
     pub fn validate(&self) -> Result<(), DomainError> {
-        if let Some(proxy) = &self.proxy {
-            let parsed = Url::parse(proxy).map_err(|error| DomainError::InvalidOption {
-                field: "proxy".to_string(),
-                reason: error.to_string(),
-            })?;
-            if !matches!(parsed.scheme(), "http" | "https" | "socks5" | "socks5h") {
-                return Err(DomainError::InvalidOption {
-                    field: "proxy".to_string(),
-                    reason: "scheme must be http, https, socks5 or socks5h".to_string(),
-                });
-            }
-        }
-
         if let Some(format_id) = &self.format_id {
             if format_id.trim().is_empty() || format_id.len() > 128 {
                 return Err(DomainError::InvalidOption {
@@ -275,24 +246,6 @@ impl DownloadOptions {
                 return Err(DomainError::InvalidOption {
                     field: "aria2c.min_split_size_mb".to_string(),
                     reason: "must be greater than zero".to_string(),
-                });
-            }
-        }
-
-        if let CookieSource::Browser(name) = &self.cookies {
-            if name.trim().is_empty() {
-                return Err(DomainError::InvalidOption {
-                    field: "cookies".to_string(),
-                    reason: "browser name must not be empty".to_string(),
-                });
-            }
-        }
-
-        if let CookieSource::File(path) = &self.cookies {
-            if path.trim().is_empty() {
-                return Err(DomainError::InvalidOption {
-                    field: "cookies".to_string(),
-                    reason: "cookie file path must not be empty".to_string(),
                 });
             }
         }

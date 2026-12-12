@@ -1,5 +1,5 @@
 {
-    "created_at":  "2026-12-12T14:58:07Z",
+    "created_at":  "2026-12-12T16:13:50Z",
     "python_version":  "3.13.18",
     "components":  [
                        {
@@ -7,48 +7,56 @@
                            "role":  "python",
                            "version":  "3.13.18",
                            "file":  "python.zip",
-                           "sha256":  "5bcda87d129c9b75cf3d58072a383c8661a43da16514a417227a40b309716cc7",
+                           "sha256":  "79e0b2f16f1d80155711adc40136d062d38c6ae2ca9b922ac874cb8417839318",
                            "size":  23950081,
                            "executable":  "python.exe",
                            "archive_root":  "python",
                            "license":  "PSF-2.0",
-                           "source_url":  "https://github.com/astral-sh/python-build-standalone"
+                           "source_url":  "https://github.com/astral-sh/python-build-standalone",
+                           "download_url":  "https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.13.18%2B20261211-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+                           "source_sha256":  "4a00e4412e88a7fd2ca85331432f975f1da007e125b304a36c5b21a7a443bdfc"
                        },
                        {
                            "id":  "ffmpeg",
                            "role":  "ffmpeg",
                            "version":  "n9.1-34-g0cad0744d7-20261212",
                            "file":  "ffmpeg.zip",
-                           "sha256":  "933cd768c4244c3b6d7bf30db4bad27cbc07b183a17325a72b5b2a7e3c3e269b",
+                           "sha256":  "bf44cd3d25460052c8b995cf7cbd5fa633d85b2a293b33e0fac60e7db0b1a3af",
                            "size":  89494225,
                            "executable":  "ffmpeg.exe",
                            "archive_root":  "ffmpeg",
                            "license":  "GPL-2.0-or-later",
-                           "source_url":  "https://github.com/BtbN/FFmpeg-Builds"
+                           "source_url":  "https://github.com/BtbN/FFmpeg-Builds",
+                           "download_url":  "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-gpl-shared-9.1.zip",
+                           "source_sha256":  "ce3de37050debaaa819550f2bea4d7c695e2a8fc6ec12eb3b114580e8ad1308d"
                        },
                        {
                            "id":  "deno",
                            "role":  "deno",
                            "version":  "2.9.9",
                            "file":  "deno.zip",
-                           "sha256":  "74fca2a431563fccc5893be5c31ac9074790adc5fded4b399334eab131ef8418",
+                           "sha256":  "6791e049d634472813a0a3c680f108d6d22372c55acc42e4a5f1904c801a4dde",
                            "size":  43211798,
                            "executable":  "deno.exe",
                            "archive_root":  "deno",
                            "license":  "MIT",
-                           "source_url":  "https://github.com/denoland/deno"
+                           "source_url":  "https://github.com/denoland/deno",
+                           "download_url":  "https://github.com/denoland/deno/releases/download/v2.9.9/deno-x86_64-pc-windows-msvc.zip",
+                           "source_sha256":  "efdeb5d780faba02b4af2dddaaae6b360c188f97f0e43774df56e0240b7aeade"
                        },
                        {
                            "id":  "aria2c",
                            "role":  "aria2c",
                            "version":  "1.37.0",
                            "file":  "aria2.zip",
-                           "sha256":  "04ccb65ce474fceed64543dcd947024cf8ff561f52a46f9ebf59106301069055",
+                           "sha256":  "2b7c88e8ec8cd8b67e650dc8c833bab5bdfb0bc9eca668b5315dd68988f5d9e3",
                            "size":  2481396,
                            "executable":  "aria2c.exe",
                            "archive_root":  "aria2c",
                            "license":  "GPL-2.0-or-later",
-                           "source_url":  "https://github.com/aria2/aria2"
+                           "source_url":  "https://github.com/aria2/aria2",
+                           "download_url":  "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip",
+                           "source_sha256":  "67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288"
                        }
                    ],
     "packages":  [
@@ -114,6 +122,15 @@
                          "size":  1825945,
                          "license":  "BSD-2-Clause",
                          "source_url":  "https://github.com/Legrandin/pycryptodome"
+                     },
+                     {
+                         "id":  "PySocks",
+                         "version":  "1.7.1",
+                         "file":  "PySocks-1.7.1-py3-none-any.whl",
+                         "sha256":  "2725bd0a9925919b9b51739eea5f9e2bae91e83288108a9ad338b2e3a4435ee5",
+                         "size":  16725,
+                         "license":  "BSD-2-Clause",
+                         "source_url":  "https://github.com/Anorov/PySocks"
                      },
                      {
                          "id":  "websockets",

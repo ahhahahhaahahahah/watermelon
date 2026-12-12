@@ -15,19 +15,34 @@
       </StackPanel>
 
       <Border Classes="card">
-        <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
-          <TextBox Grid.Row="0" Grid.Column="0"
-                   Text="{Binding Url}"
-                   PlaceholderText="{loc:Loc add.url}"
-                   FontSize="14" />
-          <Button Grid.Row="0" Grid.Column="1" Classes="primary" Margin="10,0,0,0"
-                  Command="{Binding InspectCommand}"
-                  IsEnabled="{Binding !IsInspecting}">
-            <TextBlock Text="{loc:Loc add.inspect}" />
-          </Button>
-          <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Margin="0,8,0,0"
-                     Text="{Binding Status}" Classes="caption" />
-        </Grid>
+        <StackPanel Spacing="10">
+          <StackPanel Orientation="Horizontal" Spacing="16">
+            <RadioButton GroupName="source" Content="{loc:Loc add.url_mode}"
+                         IsChecked="{Binding UrlMode, Mode=TwoWay}" />
+            <RadioButton GroupName="source" Content="{loc:Loc add.search_mode}"
+                         IsChecked="{Binding SearchMode, Mode=TwoWay}" />
+          </StackPanel>
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBox Grid.Column="0"
+                     Text="{Binding Url}"
+                     PlaceholderText="{loc:Loc add.url}"
+                     FontSize="14"
+                     IsVisible="{Binding UrlMode}" />
+            <Grid Grid.Column="0" ColumnDefinitions="*,Auto" ColumnSpacing="8"
+                  IsVisible="{Binding SearchMode}">
+              <TextBox Grid.Column="0" Text="{Binding SearchQuery}"
+                       PlaceholderText="{loc:Loc add.search_placeholder}" />
+              <NumericUpDown Grid.Column="1" Width="140" Minimum="1" Maximum="200"
+                             Value="{Binding SearchLimit}" />
+            </Grid>
+            <Button Grid.Column="1" Classes="primary" Margin="10,0,0,0"
+                    Command="{Binding InspectCommand}"
+                    IsEnabled="{Binding !IsInspecting}">
+              <TextBlock Text="{loc:Loc add.inspect}" />
+            </Button>
+          </Grid>
+          <TextBlock Text="{Binding Status}" Classes="caption" />
+        </StackPanel>
       </Border>
 
       <Border Classes="card" IsVisible="{Binding !IsInspecting}">

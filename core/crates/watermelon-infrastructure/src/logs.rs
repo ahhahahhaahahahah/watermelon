@@ -63,8 +63,39 @@ impl JsonlLogger {
     }
 }
 
-/// Redacts the value of anything that looks like a credential.
+/// Replaces credentials embedded in a URL with a fixed marker.
+///
+/// A proxy URL such as `socks5://user:secret@host:1080` carries a password in
+/// the user information section. It must never reach a log file, even when the
+/// surrounding line contains no credential marker.
+fn redact_userinfo(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(scheme) = rest.find("://") {
+        let after_scheme = scheme + 3;
+        result.push_str(&rest[..after_scheme]);
+        let tail = &rest[after_scheme..];
+        match tail.find('@') {
+            Some(at) if !tail[..at].contains('/') && !tail[..at].contains(char::is_whitespace) => {
+                result.push_str("[redacted]");
+                rest = &tail[at..];
+            }
+            _ => {
+                rest = tail;
+            }
+        }
+    }
+    result.push_str(rest);
+    result
+}
+
+/// Redacts credential values while keeping the surrounding diagnostic text.
+///
+/// A marker alone is not a secret: an error such as `cookies file is invalid`
+/// must stay readable. Only a marker followed by `:` or `=` starts a value, and
+/// that value is replaced up to the end of the line.
 fn redact(text: &str) -> String {
+    let text = redact_userinfo(text);
     let lowercase = text.to_ascii_lowercase();
     let markers = [
         "cookie",
@@ -76,14 +107,23 @@ fn redact(text: &str) -> String {
         "api_key",
         "apikey",
     ];
-    if !markers.iter().any(|marker| lowercase.contains(marker)) {
-        return text.to_string();
+    for marker in markers {
+        let Some(position) = lowercase.find(marker) else {
+            continue;
+        };
+        let after_marker = position + marker.len();
+        let rest = &text[after_marker..];
+        let trimmed = rest.trim_start();
+        if !trimmed.starts_with(':') && !trimmed.starts_with('=') {
+            continue;
+        }
+        let Some(separator) = rest.find([':', '=']) else {
+            continue;
+        };
+        let split = after_marker + separator;
+        return format!("{} [redacted]", &text[..=split]);
     }
-    let split = text.find([':', '=']).or_else(|| text.find(' '));
-    match split {
-        Some(index) => format!("{} [redacted]", &text[..=index]),
-        None => "[redacted]".to_string(),
-    }
+    text
 }
 
 fn truncate(text: &str) -> String {

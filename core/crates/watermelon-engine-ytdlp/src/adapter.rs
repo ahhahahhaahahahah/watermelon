@@ -8,7 +8,7 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use watermelon_domain::{
-    Capability, EngineErrorKind, EngineHealth, EngineId, JobManifest, MediaItem,
+    Capability, CookieBrowser, EngineErrorKind, EngineHealth, EngineId, JobManifest, MediaItem,
 };
 use watermelon_engine_api::{
     DownloadOutcome, DownloadRequest, Engine, EngineContext, EngineDescriptor, EngineError,
@@ -17,6 +17,7 @@ use watermelon_engine_api::{
 use watermelon_ports::{ProcessResult, ProcessSpec, StreamKind};
 
 use crate::args;
+use crate::cookies;
 use crate::error_map;
 use crate::probe;
 use crate::progress;
@@ -58,6 +59,7 @@ impl YtDlpEngine {
                     Capability::Mutagen,
                 ],
                 supports_probe: true,
+                supports_search: true,
                 supports_playlists: true,
                 supports_subtitles: true,
                 supports_thumbnails: true,
@@ -75,12 +77,19 @@ impl YtDlpEngine {
         arguments: Vec<String>,
         cwd: &std::path::Path,
     ) -> ProcessSpec {
-        ProcessSpec::new(context.paths.venv_python.clone(), cwd)
+        let mut spec = ProcessSpec::new(context.paths.venv_python.clone(), cwd)
             .args(arguments)
             .env("PATH", context.paths.path_value())
             .env("PYTHONNOUSERSITE", "1")
             .env("PYTHONUTF8", "1")
-            .env("PYTHONIOENCODING", "utf-8")
+            .env("PYTHONIOENCODING", "utf-8");
+        for (key, value) in context.network.proxy_environment() {
+            match value {
+                Some(value) => spec = spec.env(key, value),
+                None => spec = spec.env_remove(key),
+            }
+        }
+        spec
     }
 }
 
@@ -137,7 +146,7 @@ impl Engine for YtDlpEngine {
         sink: SharedSink,
     ) -> Result<ProbeOutcome, EngineError> {
         let cwd = context.data_dir.clone();
-        let container_args = args::probe_container_args(&context.paths, &request);
+        let container_args = args::probe_container_args(&context, &request);
         let spec = self.spec(&context, container_args, &cwd);
 
         let container_output = tokio::time::timeout(
@@ -171,18 +180,19 @@ impl Engine for YtDlpEngine {
                 .with_detail(error.to_string())
             })?;
 
-        let container = probe::parse_container(&container_json, &request.url);
+        let container = probe::parse_container(&container_json, &request.source.display());
 
         if !container.is_playlist {
             let single = container.single.ok_or_else(|| {
                 EngineError::new(EngineErrorKind::Unknown, "probe returned no media item")
             })?;
-            let item = probe::parse_entry(&single, 0, &request.url, false).ok_or_else(|| {
-                EngineError::new(
-                    EngineErrorKind::UnsupportedUrl,
-                    "the source did not yield a downloadable item",
-                )
-            })?;
+            let item = probe::parse_entry(&single, 0, &request.source.display(), false)
+                .ok_or_else(|| {
+                    EngineError::new(
+                        EngineErrorKind::UnsupportedUrl,
+                        "the source did not yield a downloadable item",
+                    )
+                })?;
             sink.emit(EngineEvent::ProbeItem {
                 item: item.clone(),
                 received: 1,
@@ -199,7 +209,7 @@ impl Engine for YtDlpEngine {
             });
         }
 
-        let stream_args = args::probe_stream_args(&context.paths, &request);
+        let stream_args = args::probe_stream_args(&context, &request);
         let spec = self.spec(&context, stream_args, &cwd);
 
         let items: Arc<Mutex<Vec<MediaItem>>> = Arc::new(Mutex::new(Vec::new()));
@@ -211,7 +221,7 @@ impl Engine for YtDlpEngine {
         let tail_sink = stderr_tail.clone();
         let received_sink = received.clone();
         let total_hint = container.total_hint;
-        let source_url = request.url.clone();
+        let source_url = request.source.display();
         let event_sink = sink.clone();
 
         let line_sink: watermelon_ports::LineSink = Arc::new(move |stream, line| match stream {
@@ -269,7 +279,8 @@ impl Engine for YtDlpEngine {
         let mut collected = items.lock().await.clone();
         if collected.is_empty() {
             if let Some(first) = container.first_entry {
-                if let Some(item) = probe::parse_entry(&first, 0, &request.url, false) {
+                if let Some(item) = probe::parse_entry(&first, 0, &request.source.display(), false)
+                {
                     collected.push(item);
                 }
             }
@@ -281,8 +292,16 @@ impl Engine for YtDlpEngine {
             ));
         }
 
-        let total = container.total_hint.unwrap_or(collected.len() as u64);
-        let truncated = total > collected.len() as u64;
+        // The container probe is deliberately limited to one entry, so its
+        // hint can be smaller than what the streaming probe actually found.
+        // The discovered count is authoritative; a larger hint only signals
+        // that the manifest was truncated.
+        let discovered = collected.len() as u64;
+        let total = container
+            .total_hint
+            .map(|hint| hint.max(discovered))
+            .unwrap_or(discovered);
+        let truncated = total > discovered;
         Ok(ProbeOutcome {
             title: container.title,
             manifest: JobManifest {
@@ -300,7 +319,7 @@ impl Engine for YtDlpEngine {
         context: EngineContext,
         sink: SharedSink,
     ) -> Result<DownloadOutcome, EngineError> {
-        let arguments = args::download_args(&context.paths, &request);
+        let arguments = args::download_args(&context, &request);
         let spec = self.spec(&context, arguments, &request.staging_dir);
         let stderr_tail: Arc<Mutex<VecDeque<String>>> =
             Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_TAIL_LINES)));
@@ -346,5 +365,18 @@ impl Engine for YtDlpEngine {
         }
 
         Ok(DownloadOutcome::default())
+    }
+
+    fn cookie_browsers(&self) -> Vec<CookieBrowser> {
+        CookieBrowser::ALL.to_vec()
+    }
+
+    async fn extract_cookies(
+        &self,
+        browser: CookieBrowser,
+        profile: Option<&str>,
+        context: &EngineContext,
+    ) -> Result<String, EngineError> {
+        cookies::extract(context, browser, profile).await
     }
 }

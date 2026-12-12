@@ -10,7 +10,8 @@ using Watermelon.Ipc.V1;
 namespace Watermelon.Desktop.ViewModels;
 
 /// <summary>
-/// Add page: inspect a URL, choose items and quality, create a job.
+/// Add page: inspect a URL or a search query, choose items and quality, create
+/// a job.
 ///
 /// Probing is asynchronous and streams results as events. The page keeps the
 /// probe id and never resends the manifest.
@@ -23,6 +24,15 @@ public sealed partial class AddViewModel : ViewModelBase
 
     [ObservableProperty]
     private string _url = string.Empty;
+
+    [ObservableProperty]
+    private bool _searchMode;
+
+    [ObservableProperty]
+    private string _searchQuery = string.Empty;
+
+    [ObservableProperty]
+    private uint _searchLimit = 10;
 
     [ObservableProperty]
     private bool _isInspecting;
@@ -62,12 +72,28 @@ public sealed partial class AddViewModel : ViewModelBase
 
     public string[] AudioFormats { get; } = { "mp3", "m4a", "opus", "flac", "wav" };
 
+    public bool UrlMode
+    {
+        get => !SearchMode;
+        set => SearchMode = !value;
+    }
+
     public bool CanCreate => Items.Any(item => item.IsSelected) && !IsCreating;
+
+    partial void OnSearchModeChanged(bool value)
+    {
+        OnPropertyChanged(nameof(UrlMode));
+    }
 
     [RelayCommand]
     private async Task InspectAsync()
     {
-        if (string.IsNullOrWhiteSpace(Url) || IsInspecting)
+        if (IsInspecting)
+        {
+            return;
+        }
+        var query = SearchMode ? SearchQuery.Trim() : Url.Trim();
+        if (string.IsNullOrWhiteSpace(query))
         {
             return;
         }
@@ -81,7 +107,10 @@ public sealed partial class AddViewModel : ViewModelBase
         try
         {
             var options = BuildOptions();
-            var response = await _host.CallAsync(Requests.Probe(Url.Trim(), options), CancellationToken.None);
+            var request = SearchMode
+                ? Requests.Search(query, Math.Clamp(SearchLimit, 1u, 200u), options)
+                : Requests.Probe(query, options);
+            var response = await _host.CallAsync(request, CancellationToken.None);
             Responses.EnsureSuccess(response);
             if (response.KindCase == Response.KindOneofCase.ProbeStarted)
             {
@@ -123,6 +152,7 @@ public sealed partial class AddViewModel : ViewModelBase
             Status = Localizer.Instance["add.created"];
             Items.Clear();
             Url = string.Empty;
+            SearchQuery = string.Empty;
             Title = string.Empty;
             _probeId = string.Empty;
         }

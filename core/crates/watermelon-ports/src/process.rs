@@ -17,7 +17,7 @@ pub enum StreamKind {
     Stderr,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ProcessSpec {
     pub program: PathBuf,
     pub args: Vec<String>,
@@ -25,6 +25,49 @@ pub struct ProcessSpec {
     /// Environment overrides. `None` removes a variable from the child.
     pub env: Vec<(String, Option<String>)>,
     pub stdin_null: bool,
+}
+
+impl std::fmt::Debug for ProcessSpec {
+    /// Formats the spec without printing credential-bearing values. Argument
+    /// lists and environment entries reach logs and crash reports, so a proxy
+    /// password or a cookie path must never appear there.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let environment: Vec<(String, Option<String>)> = self
+            .env
+            .iter()
+            .map(|(key, value)| {
+                let secret = is_secret_key(key);
+                (
+                    key.clone(),
+                    value.as_ref().map(|value| {
+                        if secret {
+                            "[redacted]".to_string()
+                        } else {
+                            value.clone()
+                        }
+                    }),
+                )
+            })
+            .collect();
+        formatter
+            .debug_struct("ProcessSpec")
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .field("cwd", &self.cwd)
+            .field("env", &environment)
+            .field("stdin_null", &self.stdin_null)
+            .finish()
+    }
+}
+
+/// Environment names whose values are credentials.
+fn is_secret_key(key: &str) -> bool {
+    let lowercase = key.to_ascii_lowercase();
+    lowercase.contains("proxy")
+        || lowercase.contains("token")
+        || lowercase.contains("password")
+        || lowercase.contains("secret")
+        || lowercase.contains("cookie")
 }
 
 impl ProcessSpec {

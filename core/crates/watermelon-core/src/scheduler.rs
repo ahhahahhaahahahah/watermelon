@@ -24,7 +24,7 @@ use watermelon_domain::{
 use watermelon_engine_api::{DownloadRequest, Engine, EngineEvent, EventSink, SharedSink};
 use watermelon_ports::{CoreEvent, CoreWarning, LogEntry, LogLevel, TaskStore};
 
-use crate::context::CoreContext;
+use crate::context::{CoreContext, EngineContextError};
 use crate::progress::ProgressCache;
 
 const TICK_INTERVAL: Duration = Duration::from_millis(400);
@@ -202,7 +202,11 @@ impl Scheduler {
 
             let mut tasks = Vec::with_capacity(end - start);
             for (offset, item) in manifest.items[start..end].iter().enumerate() {
-                let host = host_of(&item.url, item.playlist_url.as_deref(), &job.source_url);
+                let host = host_of(
+                    &item.url,
+                    item.playlist_url.as_deref(),
+                    &job.source.display(),
+                );
                 tasks.push(Task {
                     id: TaskId::new(),
                     job_id: job.id,
@@ -851,19 +855,26 @@ async fn run_task(
         };
     }
 
-    let Some(engine_context) = context
-        .engine_context_for(&engine.descriptor().id, cancel.clone())
+    let engine_context = match context
+        .engine_context_with_network(&engine.descriptor().id, cancel.clone())
         .await
-    else {
-        return TaskOutcome::Failed {
-            error: EngineErrorInfo {
-                kind: EngineErrorKind::ProcessMissing,
-                message: "no active toolchain".to_string(),
-                detail: None,
-                exit_code: None,
-            },
-            transient: false,
-        };
+    {
+        Ok(engine_context) => engine_context,
+        Err(error) => {
+            let kind = match &error {
+                EngineContextError::MissingToolchain => EngineErrorKind::ProcessMissing,
+                EngineContextError::Network(_) => EngineErrorKind::Network,
+            };
+            return TaskOutcome::Failed {
+                error: EngineErrorInfo {
+                    kind,
+                    message: error.to_string(),
+                    detail: None,
+                    exit_code: None,
+                },
+                transient: false,
+            };
+        }
     };
 
     let sink_downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -985,7 +996,7 @@ async fn run_task(
     let request = FinalizeRequest {
         task: task.clone(),
         engine_id: job.engine_id.clone(),
-        source_url: job.source_url.clone(),
+        source_url: task.resolved_url().to_string(),
         output_root: output_root.clone(),
         root_id,
         staging: staging.clone(),

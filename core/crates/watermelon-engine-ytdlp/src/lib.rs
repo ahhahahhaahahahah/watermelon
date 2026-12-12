@@ -6,6 +6,7 @@
 
 mod adapter;
 mod args;
+mod cookies;
 mod error_map;
 mod probe;
 mod progress;

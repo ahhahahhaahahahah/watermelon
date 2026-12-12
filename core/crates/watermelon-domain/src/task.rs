@@ -31,3 +31,18 @@ pub struct Task {
     pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
 }
+
+impl Task {
+    /// URL that identifies the downloaded media item.
+    ///
+    /// A playlist entry may have no direct URL and is addressed through the
+    /// playlist plus its index. Library entries and the finalizer need the
+    /// concrete item, never the search query or the playlist container.
+    pub fn resolved_url(&self) -> &str {
+        if !self.url.is_empty() {
+            &self.url
+        } else {
+            self.playlist_url.as_deref().unwrap_or("")
+        }
+    }
+}

@@ -2083,6 +2083,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "tokio",
+ "watermelon-domain",
  "watermelon-ipc",
 ]
 
@@ -2226,6 +2227,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
+ "watermelon-domain",
  "watermelon-ports",
  "windows",
 ]

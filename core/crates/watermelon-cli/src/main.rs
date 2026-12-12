@@ -6,13 +6,15 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
+use watermelon_domain::ProxyEndpoint;
 use watermelon_ipc::client::IpcClient;
 use watermelon_ipc::pipe::pipe_name;
 use watermelon_ipc::proto::{
-    event, probe_event_dto, request, EmptyResponse, JobListRequest, LibraryRecentRequest,
-    LogsTailRequest, ProbeRunRequest, Request, Response, SettingsGetRequest, SystemInfoRequest,
-    TaskListRequest, ToolsActivateRequest, ToolsCheckRequest, ToolsInstallRequest,
-    ToolsListRequest,
+    event, probe_event_dto, probe_run_request, request, CookieJarIdRequest, CookiesCollectRequest,
+    CookiesImportRequest, EmptyResponse, JobListRequest, LibraryRecentRequest, LogsTailRequest,
+    NetworkProxyDto, NetworkTestRequest, ProbeRunRequest, Request, Response, SearchSourceDto,
+    SettingsGetRequest, SystemInfoRequest, TaskListRequest, ToolsActivateRequest,
+    ToolsCheckRequest, ToolsInstallRequest, ToolsListRequest,
 };
 
 #[derive(Parser, Debug)]
@@ -49,6 +51,12 @@ enum Command {
     },
     /// Inspects a URL and prints the discovered items.
     Probe { url: String },
+    /// Searches a site and prints the discovered items.
+    Search {
+        query: String,
+        #[arg(long, default_value_t = 10)]
+        limit: u32,
+    },
     /// Inspects a URL and queues everything it finds.
     Add { url: String },
     /// Prints the tail of the log.
@@ -75,6 +83,56 @@ enum Command {
     ToolsActivate {
         #[arg(long)]
         set: String,
+    },
+    /// Lists cookie jars.
+    Cookies,
+    /// Collects cookies from a browser profile.
+    CookiesCollect {
+        #[arg(long)]
+        browser: String,
+        #[arg(long, default_value = "")]
+        profile: String,
+    },
+    /// Imports a Netscape cookie file.
+    CookiesImport {
+        #[arg(long)]
+        path: String,
+    },
+    /// Deletes a cookie jar.
+    CookiesDelete {
+        #[arg(long)]
+        jar: String,
+    },
+    /// Tests the proxy configuration.
+    NetworkTest {
+        #[arg(long, default_value = "")]
+        proxy: String,
+        #[arg(long, default_value = "")]
+        password: String,
+    },
+    /// Updates the network configuration.
+    NetworkSet {
+        /// Proxy URL, for example `socks5h://user:password@127.0.0.1:1080`.
+        #[arg(long, default_value = "")]
+        proxy: String,
+        /// Disables the proxy and clears the stored password.
+        #[arg(long)]
+        disable: bool,
+        /// Bypass host suffixes, separated by commas.
+        #[arg(long, default_value = "")]
+        bypass: String,
+        /// Browser impersonation target.
+        #[arg(long, default_value = "")]
+        impersonate: String,
+        /// Selects a cookie jar by id.
+        #[arg(long, default_value = "")]
+        cookie_jar: String,
+        /// Disables cookies.
+        #[arg(long)]
+        disable_cookies: bool,
+        /// Proxy password when the URL does not carry one.
+        #[arg(long, default_value = "")]
+        password: String,
     },
     /// Requests a graceful shutdown.
     Shutdown,
@@ -137,11 +195,19 @@ async fn run(arguments: Arguments) -> Result<(), String> {
             .await?,
         )?,
         Command::Probe { url } => {
-            let probe_id = start_probe(&client, url).await?;
+            let probe_id = start_probe(&client, probe_run_request::Source::Url(url)).await?;
+            wait_probe(&client, &probe_id).await?;
+        }
+        Command::Search { query, limit } => {
+            let probe_id = start_probe(
+                &client,
+                probe_run_request::Source::Search(SearchSourceDto { query, limit }),
+            )
+            .await?;
             wait_probe(&client, &probe_id).await?;
         }
         Command::Add { url } => {
-            let probe_id = start_probe(&client, url).await?;
+            let probe_id = start_probe(&client, probe_run_request::Source::Url(url)).await?;
             wait_probe(&client, &probe_id).await?;
             let response = call(
                 &client,
@@ -219,6 +285,168 @@ async fn run(arguments: Arguments) -> Result<(), String> {
             )
             .await?,
         )?,
+        Command::Cookies => render(
+            call(
+                &client,
+                Request {
+                    kind: Some(request::Kind::CookiesList(
+                        watermelon_ipc::proto::CookiesListRequest {},
+                    )),
+                },
+            )
+            .await?,
+        )?,
+        Command::CookiesCollect { browser, profile } => render(
+            call(
+                &client,
+                Request {
+                    kind: Some(request::Kind::CookiesCollect(CookiesCollectRequest {
+                        browser,
+                        profile,
+                    })),
+                },
+            )
+            .await?,
+        )?,
+        Command::CookiesImport { path } => render(
+            call(
+                &client,
+                Request {
+                    kind: Some(request::Kind::CookiesImport(CookiesImportRequest { path })),
+                },
+            )
+            .await?,
+        )?,
+        Command::CookiesDelete { jar } => render(
+            call(
+                &client,
+                Request {
+                    kind: Some(request::Kind::CookiesDelete(CookieJarIdRequest {
+                        jar_id: jar,
+                    })),
+                },
+            )
+            .await?,
+        )?,
+        Command::NetworkSet {
+            proxy,
+            disable,
+            bypass,
+            impersonate,
+            cookie_jar,
+            disable_cookies,
+            password,
+        } => {
+            let response = call(
+                &client,
+                Request {
+                    kind: Some(request::Kind::SettingsGet(SettingsGetRequest {})),
+                },
+            )
+            .await?;
+            let mut settings = match response.kind {
+                Some(watermelon_ipc::proto::response::Kind::Settings(settings)) => settings,
+                Some(watermelon_ipc::proto::response::Kind::Error(error)) => {
+                    return Err(format!("{}: {}", error.code, error.message));
+                }
+                _ => return Err("unexpected settings response".to_string()),
+            };
+            let mut network = settings.network.unwrap_or_default();
+            let mut proxy_dto = network.proxy.unwrap_or_default();
+            let mut password_value = password;
+            let mut clear_password = false;
+            if disable {
+                proxy_dto.mode = "disabled".to_string();
+                clear_password = true;
+            } else if !proxy.trim().is_empty() {
+                let Some((endpoint, embedded)) = ProxyEndpoint::from_url(&proxy) else {
+                    return Err("invalid proxy url".to_string());
+                };
+                proxy_dto.mode = "manual".to_string();
+                proxy_dto.scheme = endpoint.scheme.as_str().to_string();
+                proxy_dto.host = endpoint.host;
+                proxy_dto.port = endpoint.port as u32;
+                proxy_dto.username = endpoint.username.unwrap_or_default();
+                proxy_dto.has_password = endpoint.has_password;
+                if password_value.is_empty() {
+                    password_value = embedded.unwrap_or_default();
+                }
+            }
+            if !bypass.trim().is_empty() {
+                proxy_dto.bypass.clear();
+                for entry in bypass.split([',', ';']) {
+                    let trimmed = entry.trim();
+                    if !trimmed.is_empty() {
+                        proxy_dto.bypass.push(trimmed.to_string());
+                    }
+                }
+            }
+            network.proxy = Some(proxy_dto);
+            if disable_cookies {
+                network.cookie_mode = "disabled".to_string();
+                network.cookie_jar_id = String::new();
+            } else if !cookie_jar.is_empty() {
+                network.cookie_mode = "jar".to_string();
+                network.cookie_jar_id = cookie_jar;
+            }
+            if !impersonate.is_empty() {
+                network.impersonate = impersonate;
+            }
+            settings.network = Some(network);
+            render(
+                call(
+                    &client,
+                    Request {
+                        kind: Some(request::Kind::SettingsUpdate(
+                            watermelon_ipc::proto::SettingsUpdateRequest {
+                                settings: Some(settings),
+                                proxy_password: password_value,
+                                clear_proxy_password: clear_password,
+                            },
+                        )),
+                    },
+                )
+                .await?,
+            )?
+        }
+        Command::NetworkTest { proxy, password } => {
+            let (dto, embedded) = if proxy.trim().is_empty() {
+                (NetworkProxyDto::default(), None)
+            } else {
+                let Some((endpoint, embedded)) = ProxyEndpoint::from_url(&proxy) else {
+                    return Err("invalid proxy url".to_string());
+                };
+                (
+                    NetworkProxyDto {
+                        mode: "manual".to_string(),
+                        scheme: endpoint.scheme.as_str().to_string(),
+                        host: endpoint.host.clone(),
+                        port: endpoint.port as u32,
+                        username: endpoint.username.clone().unwrap_or_default(),
+                        has_password: endpoint.has_password,
+                        bypass: Vec::new(),
+                    },
+                    embedded,
+                )
+            };
+            let password = if password.is_empty() {
+                embedded.unwrap_or_default()
+            } else {
+                password
+            };
+            render(
+                call(
+                    &client,
+                    Request {
+                        kind: Some(request::Kind::NetworkTest(NetworkTestRequest {
+                            proxy: Some(dto),
+                            password,
+                        })),
+                    },
+                )
+                .await?,
+            )?
+        }
         Command::Shutdown => render(
             call(
                 &client,
@@ -243,12 +471,15 @@ async fn call(client: &IpcClient, request: Request) -> Result<Response, String> 
         .map_err(|error| error.to_string())
 }
 
-async fn start_probe(client: &IpcClient, url: String) -> Result<String, String> {
+async fn start_probe(
+    client: &IpcClient,
+    source: probe_run_request::Source,
+) -> Result<String, String> {
     let response = call(
         client,
         Request {
             kind: Some(request::Kind::ProbeRun(ProbeRunRequest {
-                url,
+                source: Some(source),
                 options: None,
             })),
         },
@@ -370,6 +601,54 @@ fn render(response: Response) -> Result<(), String> {
             println!("update_manifest      {}", settings.update_manifest_url);
             println!("keep_toolchain_sets  {}", settings.keep_toolchain_sets);
             println!("log_retention_days   {}", settings.log_retention_days);
+            if let Some(network) = &settings.network {
+                println!("cookie_mode          {}", network.cookie_mode);
+                println!("cookie_jar_id        {}", network.cookie_jar_id);
+                println!("impersonate          {}", network.impersonate);
+                if let Some(proxy) = &network.proxy {
+                    println!("proxy_mode           {}", proxy.mode);
+                    if !proxy.host.is_empty() {
+                        println!(
+                            "proxy_endpoint       {}://{}:{}",
+                            proxy.scheme, proxy.host, proxy.port
+                        );
+                    }
+                }
+            }
+            Ok(())
+        }
+        Some(watermelon_ipc::proto::response::Kind::Cookies(list)) => {
+            for jar in list.jars {
+                let marker = if jar.active { "*" } else { " " };
+                println!(
+                    "{} {}  {} cookies  {} domains  {}  {}",
+                    marker,
+                    jar.id,
+                    jar.cookie_count,
+                    jar.domains.len(),
+                    jar.source,
+                    jar.collected_at
+                );
+            }
+            if !list.active_jar_id.is_empty() {
+                println!("active {}", list.active_jar_id);
+            }
+            Ok(())
+        }
+        Some(watermelon_ipc::proto::response::Kind::CookieJar(jar)) => {
+            println!("{}  {} cookies", jar.id, jar.cookie_count);
+            Ok(())
+        }
+        Some(watermelon_ipc::proto::response::Kind::NetworkTest(test)) => {
+            if test.ok {
+                println!(
+                    "ok {} ms status {}",
+                    test.latency_ms,
+                    if test.has_status { test.status } else { 0 }
+                );
+            } else {
+                println!("failed: {}", test.error);
+            }
             Ok(())
         }
         Some(watermelon_ipc::proto::response::Kind::Tools(list)) => {

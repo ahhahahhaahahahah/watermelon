@@ -106,6 +106,14 @@ impl EventBus for DomainEventBus {
                     },
                 )),
             }),
+            CoreEvent::SettingsChanged(settings) => Some(Event {
+                seq: 0,
+                kind: Some(event::Kind::SettingsChanged(
+                    watermelon_ipc::proto::SettingsChangedEvent {
+                        settings: Some(mapping::settings_to_dto(&settings)),
+                    },
+                )),
+            }),
             CoreEvent::Warning(warning) => Some(Event {
                 seq: 0,
                 kind: Some(event::Kind::Warning(watermelon_ipc::proto::WarningEvent {

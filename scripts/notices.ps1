@@ -21,15 +21,22 @@ $lines.Add('')
 
 $lines.Add('## Managed toolchain')
 $lines.Add('')
-$lines.Add('| Component | License | Source |')
-$lines.Add('| --- | --- | --- |')
-$lines.Add('| Python (python-build-standalone) | PSF-2.0 | https://github.com/astral-sh/python-build-standalone |')
-$lines.Add('| yt-dlp | Unlicense | https://github.com/yt-dlp/yt-dlp |')
-$lines.Add('| curl_cffi | MIT | https://github.com/lexiforest/curl_cffi |')
-$lines.Add('| mutagen | GPL-2.0-or-later | https://github.com/quodlibet/mutagen |')
-$lines.Add('| Deno | MIT | https://github.com/denoland/deno |')
-$lines.Add('| aria2 | GPL-2.0-or-later | https://github.com/aria2/aria2 |')
-$lines.Add('| ffmpeg | GPL-2.0-or-later | https://ffmpeg.org |')
+$lines.Add('The table is generated from `scripts/toolchain-lock.json`, so it always')
+$lines.Add('matches the exact set the application installs.')
+$lines.Add('')
+$lines.Add('| Component | Version | License | Source |')
+$lines.Add('| --- | --- | --- | --- |')
+$lockPath = Join-Path $root 'scripts/toolchain-lock.json'
+if (-not (Test-Path $lockPath)) {
+    throw "toolchain lock not found: $lockPath"
+}
+$lock = Get-Content -Path $lockPath -Raw | ConvertFrom-Json
+foreach ($component in $lock.components) {
+    $lines.Add("| $($component.id) | $($component.version) | $($component.license) | $($component.source_url) |")
+}
+foreach ($package in $lock.packages) {
+    $lines.Add("| $($package.id) | $($package.version) | $($package.license) | $($package.source_url) |")
+}
 $lines.Add('')
 
 $lines.Add('## Rust crates')

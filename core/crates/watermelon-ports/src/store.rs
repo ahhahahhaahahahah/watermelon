@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use async_trait::async_trait;
 use thiserror::Error;
 use watermelon_domain::{
-    AppSettings, Job, JobId, JobManifest, LibraryEntry, LibraryEntryId, OutputRoot, OutputRootId,
-    Profile, ProfileId, Task, TaskId, TaskState, ToolchainRecord,
+    AppSettings, CookieJar, CookieJarId, Job, JobId, JobManifest, LibraryEntry, LibraryEntryId,
+    OutputRoot, OutputRootId, Profile, ProfileId, Task, TaskId, TaskState, ToolchainRecord,
 };
 
 #[derive(Debug, Clone, Error)]
@@ -97,6 +97,15 @@ pub trait LibraryStore: Send + Sync {
         &self,
         tasks: &[TaskId],
     ) -> Result<std::collections::HashMap<TaskId, u64>, StoreError>;
+}
+
+/// Cookie jar metadata. The encrypted contents live in the vault.
+#[async_trait]
+pub trait CookieStore: Send + Sync {
+    async fn upsert(&self, jar: &CookieJar) -> Result<(), StoreError>;
+    async fn get(&self, id: CookieJarId) -> Result<Option<CookieJar>, StoreError>;
+    async fn list(&self) -> Result<Vec<CookieJar>, StoreError>;
+    async fn delete(&self, id: CookieJarId) -> Result<(), StoreError>;
 }
 
 #[async_trait]

@@ -96,6 +96,20 @@ function Invoke-NativeOutput {
     }
 }
 
+function Get-GitHubReleaseAssets([string]$Gh, [string]$Tag) {
+    # Returns a name to digest map, or `$null` when the release does not exist.
+    $result = Invoke-GitHubCommand -Gh $Gh -CommandArguments @('release', 'view', $Tag, '--json', 'assets')
+    if ($result.ExitCode -ne 0) {
+        return $null
+    }
+    $parsed = ConvertFrom-Json -InputObject ($result.Output -join "`n")
+    $map = @{}
+    foreach ($asset in $parsed.assets) {
+        $map[$asset.name] = $asset.digest
+    }
+    return $map
+}
+
 function Write-JsonFile([string]$Path, $Value, [int]$Depth = 10) {
     # PowerShell 5.1 writes a UTF-8 byte order mark with `Set-Content -Encoding
     # utf8`, and JSON parsers do not skip the mark. The document is therefore

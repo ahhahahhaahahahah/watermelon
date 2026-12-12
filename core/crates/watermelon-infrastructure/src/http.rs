@@ -1,37 +1,96 @@
 //! HTTP client implementation.
 //!
 //! Every response has a hard size limit. Downloads stream to disk and never
-//! buffer a whole artifact in memory.
+//! buffer a whole artifact in memory. The client is rebuilt when the network
+//! generation changes, so a proxy saved in Settings applies to toolchain
+//! downloads and update checks without restarting the core.
 
 use std::path::Path;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use futures::StreamExt;
 use tokio::io::AsyncWriteExt;
-use watermelon_ports::{DownloadProgress, HttpClient, HttpError};
+use tokio::sync::RwLock;
 
-pub struct ReqwestHttpClient {
+use watermelon_domain::{NetworkSettings, ProxyEndpoint, ProxyMode, ProxySettings};
+use watermelon_ports::{
+    DownloadProgress, HttpClient, HttpError, NetworkConfigSource, ProxyTest, ProxyTester,
+};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
+const TEST_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Reachability probe for the proxy test.
+///
+/// The endpoint answers `204 No Content`, so a successful test transfers no
+/// payload and does not depend on any project infrastructure.
+const PROXY_TEST_URL: &str = "https://www.gstatic.com/generate_204";
+
+struct CachedClient {
+    generation: u64,
     client: reqwest::Client,
 }
 
+pub struct ReqwestHttpClient {
+    network: Arc<dyn NetworkConfigSource>,
+    cache: RwLock<Option<CachedClient>>,
+}
+
 impl ReqwestHttpClient {
-    pub fn new() -> Result<Self, HttpError> {
-        let client = reqwest::Client::builder()
-            .user_agent(concat!("Watermelon/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(Duration::from_secs(30))
-            .timeout(Duration::from_secs(600))
-            .build()
-            .map_err(|error| HttpError::Request {
-                url: "client".to_string(),
-                message: error.to_string(),
-            })?;
-        Ok(Self { client })
+    pub fn new(network: Arc<dyn NetworkConfigSource>) -> Result<Self, HttpError> {
+        Ok(Self {
+            network,
+            cache: RwLock::new(None),
+        })
+    }
+
+    /// Returns a client that matches the current network generation.
+    async fn client(&self) -> Result<reqwest::Client, HttpError> {
+        let generation = self.network.network_generation();
+        if let Some(cached) = self.cache.read().await.as_ref() {
+            if cached.generation == generation {
+                return Ok(cached.client.clone());
+            }
+        }
+
+        let mut cache = self.cache.write().await;
+        if let Some(cached) = cache.as_ref() {
+            if cached.generation == generation {
+                return Ok(cached.client.clone());
+            }
+        }
+
+        let settings = self.network.network_settings().await;
+        let password = if settings
+            .proxy
+            .active()
+            .map(|endpoint| endpoint.has_password)
+            .unwrap_or(false)
+        {
+            self.network
+                .proxy_password()
+                .await
+                .map_err(|error| HttpError::Request {
+                    url: "proxy".to_string(),
+                    message: error.to_string(),
+                })?
+        } else {
+            None
+        };
+        let client = build_client(&settings, password.as_deref(), REQUEST_TIMEOUT)?;
+        *cache = Some(CachedClient {
+            generation,
+            client: client.clone(),
+        });
+        Ok(client)
     }
 
     async fn read_limited(&self, url: &str, max_bytes: u64) -> Result<Vec<u8>, HttpError> {
-        let response = self
-            .client
+        let client = self.client().await?;
+        let response = client
             .get(url)
             .send()
             .await
@@ -70,6 +129,43 @@ impl ReqwestHttpClient {
     }
 }
 
+/// Builds a client for the given settings.
+///
+/// The proxy is applied to every scheme reqwest supports, including SOCKS5.
+/// Bypass entries are host suffixes, matching the convention used by browsers
+/// and by `NO_PROXY`.
+fn build_client(
+    settings: &NetworkSettings,
+    password: Option<&str>,
+    timeout: Duration,
+) -> Result<reqwest::Client, HttpError> {
+    let mut builder = reqwest::Client::builder()
+        .user_agent(concat!("Watermelon/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(timeout);
+
+    if let Some(endpoint) = settings.proxy.active() {
+        let mut proxy =
+            reqwest::Proxy::all(endpoint.url()).map_err(|error| HttpError::Request {
+                url: "proxy".to_string(),
+                message: error.to_string(),
+            })?;
+        if let Some(username) = &endpoint.username {
+            proxy = proxy.basic_auth(username, password.unwrap_or(""));
+        }
+        // Bypass entries belong to the proxy, not to the builder: in this
+        // reqwest version `ClientBuilder::no_proxy` only disables proxy use.
+        let bypass = settings.proxy.bypass.join(",");
+        proxy = proxy.no_proxy(reqwest::NoProxy::from_string(&bypass));
+        builder = builder.proxy(proxy);
+    }
+
+    builder.build().map_err(|error| HttpError::Request {
+        url: "client".to_string(),
+        message: error.to_string(),
+    })
+}
+
 #[async_trait]
 impl HttpClient for ReqwestHttpClient {
     async fn get_text(&self, url: &str, max_bytes: u64) -> Result<String, HttpError> {
@@ -91,8 +187,8 @@ impl HttpClient for ReqwestHttpClient {
         max_bytes: u64,
         progress: Option<DownloadProgress>,
     ) -> Result<u64, HttpError> {
-        let response = self
-            .client
+        let client = self.client().await?;
+        let response = client
             .get(url)
             .send()
             .await
@@ -156,5 +252,49 @@ impl HttpClient for ReqwestHttpClient {
             message: error.to_string(),
         })?;
         Ok(written)
+    }
+}
+
+#[async_trait]
+impl ProxyTester for ReqwestHttpClient {
+    async fn test(&self, proxy: Option<&ProxyEndpoint>, password: Option<&str>) -> ProxyTest {
+        let settings = NetworkSettings {
+            proxy: ProxySettings {
+                mode: if proxy.is_some() {
+                    ProxyMode::Manual
+                } else {
+                    ProxyMode::Disabled
+                },
+                endpoint: proxy.cloned(),
+                bypass: Vec::new(),
+            },
+            ..NetworkSettings::default()
+        };
+        let client = match build_client(&settings, password, TEST_TIMEOUT) {
+            Ok(client) => client,
+            Err(error) => {
+                return ProxyTest {
+                    ok: false,
+                    latency_ms: 0,
+                    status: None,
+                    error: Some(error.to_string()),
+                }
+            }
+        };
+        let started = Instant::now();
+        match client.get(PROXY_TEST_URL).send().await {
+            Ok(response) => ProxyTest {
+                ok: response.status().is_success(),
+                latency_ms: started.elapsed().as_millis() as u64,
+                status: Some(response.status().as_u16()),
+                error: None,
+            },
+            Err(error) => ProxyTest {
+                ok: false,
+                latency_ms: started.elapsed().as_millis() as u64,
+                status: None,
+                error: Some(error.to_string()),
+            },
+        }
     }
 }

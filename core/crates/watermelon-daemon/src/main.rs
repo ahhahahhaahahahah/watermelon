@@ -13,18 +13,20 @@ use tokio_util::sync::CancellationToken;
 use watermelon_application::Finalizer;
 use watermelon_core::{
     api::ApiService, context::CoreContext, events::DomainEventBus, services, EngineRegistry,
-    ProbeService, ProgressCache, Scheduler, UpdateService,
+    NetworkService, ProbeService, ProgressCache, Scheduler, UpdateService,
 };
 use watermelon_domain::EngineId;
 use watermelon_engine_fake::FakeEngine;
 use watermelon_engine_ytdlp::YtDlpEngine;
 use watermelon_infrastructure::{
-    paths, Database, JsonlLogger, KeyringSecretStore, ReqwestHttpClient, SqliteStore,
+    paths, Database, JsonlLogger, KeyringSecretStore, NetworkState, ReqwestHttpClient, SqliteStore,
     StdFileSystem, SystemClock,
 };
 use watermelon_ipc::{pipe_name, CoreEventBus, IpcServer};
-use watermelon_platform::{InstanceLock, WindowsProcessRunner};
-use watermelon_ports::{EventBus, Logger};
+use watermelon_platform::{
+    DpapiCookieVault, InstanceLock, TemporaryCookieFiles, WindowsProcessRunner,
+};
+use watermelon_ports::{EventBus, Logger, SettingsStore};
 use watermelon_toolchain::ToolchainManager;
 
 #[derive(Parser, Debug)]
@@ -72,11 +74,24 @@ async fn run(arguments: Arguments) -> Result<(), String> {
     let database = Arc::new(Database::open(&database_path).map_err(|error| error.to_string())?);
     let store = Arc::new(SqliteStore::new(database));
 
-    let http = Arc::new(ReqwestHttpClient::new().map_err(|error| error.to_string())?);
+    // The settings cache is created before the HTTP client: the client reads
+    // the proxy configuration from it and rebuilds itself when it changes.
+    let initial_settings = store.load().await.map_err(|error| error.to_string())?;
+    let settings_cache = Arc::new(tokio::sync::RwLock::new(initial_settings));
+    let secrets = Arc::new(KeyringSecretStore::new());
+    let cookie_vault = Arc::new(DpapiCookieVault::new(
+        data_dir.join("network").join("cookies"),
+    ));
+    let network_state = Arc::new(NetworkState::new(
+        settings_cache.clone(),
+        secrets.clone(),
+        cookie_vault.clone(),
+    ));
+    let http =
+        Arc::new(ReqwestHttpClient::new(network_state.clone()).map_err(|error| error.to_string())?);
     let process = Arc::new(WindowsProcessRunner);
     let fs = Arc::new(StdFileSystem);
     let clock = Arc::new(SystemClock);
-    let secrets = Arc::new(KeyringSecretStore::new());
 
     let ipc_bus = Arc::new(CoreEventBus::new());
     let progress = Arc::new(ProgressCache::new());
@@ -105,10 +120,24 @@ async fn run(arguments: Arguments) -> Result<(), String> {
         clock.clone(),
     ));
 
+    let network = Arc::new(NetworkService::new(
+        settings_cache.clone(),
+        store.clone(),
+        secrets.clone(),
+        cookie_vault,
+        store.clone(),
+        Arc::new(TemporaryCookieFiles::new(
+            data_dir.join("network").join("tmp"),
+        )),
+        http.clone(),
+        logger.clone(),
+        network_state.clone(),
+    ));
+
     let context = Arc::new(CoreContext {
         data_dir: data_dir.clone(),
         settings: store.clone(),
-        settings_cache: Arc::new(tokio::sync::RwLock::new(Default::default())),
+        settings_cache,
         fs,
         http: http.clone(),
         process: process.clone(),
@@ -120,6 +149,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
         engines,
         toolchain,
         toolchain_state: Arc::new(tokio::sync::RwLock::new(None)),
+        network,
         finalizer,
         progress: progress.clone(),
         store: store.clone(),

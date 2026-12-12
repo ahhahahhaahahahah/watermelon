@@ -29,6 +29,15 @@ public static class Requests
         ProbeRun = new ProbeRunRequest { Url = url, Options = options },
     };
 
+    public static Request Search(string query, uint limit, DownloadOptionsDto options) => new()
+    {
+        ProbeRun = new ProbeRunRequest
+        {
+            Search = new SearchSourceDto { Query = query, Limit = limit },
+            Options = options,
+        },
+    };
+
     public static Request CreateJob(
         string requestId,
         string probeId,
@@ -100,9 +109,39 @@ public static class Requests
 
     public static Request Settings() => new() { SettingsGet = new SettingsGetRequest() };
 
-    public static Request UpdateSettings(SettingsDto settings) => new()
+    public static Request UpdateSettings(
+        SettingsDto settings,
+        string proxyPassword,
+        bool clearProxyPassword) => new()
     {
-        SettingsUpdate = new SettingsUpdateRequest { Settings = settings },
+        SettingsUpdate = new SettingsUpdateRequest
+        {
+            Settings = settings,
+            ProxyPassword = proxyPassword,
+            ClearProxyPassword = clearProxyPassword,
+        },
+    };
+
+    public static Request Cookies() => new() { CookiesList = new CookiesListRequest() };
+
+    public static Request CollectCookies(string browser, string profile) => new()
+    {
+        CookiesCollect = new CookiesCollectRequest { Browser = browser, Profile = profile },
+    };
+
+    public static Request ImportCookies(string path) => new()
+    {
+        CookiesImport = new CookiesImportRequest { Path = path },
+    };
+
+    public static Request DeleteCookieJar(string jarId) => new()
+    {
+        CookiesDelete = new CookieJarIdRequest { JarId = jarId },
+    };
+
+    public static Request NetworkTest(NetworkProxyDto proxy, string password) => new()
+    {
+        NetworkTest = new NetworkTestRequest { Proxy = proxy, Password = password },
     };
 
     public static Request Profiles() => new() { ProfilesList = new ProfilesListRequest() };
