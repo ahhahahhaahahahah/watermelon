@@ -1,0 +1,24 @@
+[package]
+name = "watermelon-infrastructure"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+futures.workspace = true
+keyring = { version = "3", features = ["windows-native"] }
+reqwest.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+url.workspace = true
+uuid.workspace = true
+windows.workspace = true
+zstd.workspace = true
+watermelon-domain = { path = "../watermelon-domain" }
+watermelon-ports = { path = "../watermelon-ports" }

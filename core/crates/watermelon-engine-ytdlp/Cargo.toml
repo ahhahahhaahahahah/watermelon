@@ -1,0 +1,15 @@
+[package]
+name = "watermelon-engine-ytdlp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+watermelon-domain = { path = "../watermelon-domain" }
+watermelon-engine-api = { path = "../watermelon-engine-api" }
+watermelon-ports = { path = "../watermelon-ports" }

@@ -1,0 +1,20 @@
+# Build output
+/target/
+/dist/
+/artifacts/
+**/bin/
+**/obj/
+/.vs/
+*.user
+*.suo
+**/TestResults/
+
+# Local secrets and runtime logs
+/secrets/
+*.log
+
+# Editor and OS noise
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store

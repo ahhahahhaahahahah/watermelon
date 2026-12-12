@@ -1,0 +1,127 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Watermelon.Desktop.ViewModels"
+        xmlns:views="using:Watermelon.Desktop.Views"
+        xmlns:conv="using:Watermelon.Desktop.Converters"
+        xmlns:loc="using:Watermelon.Desktop.Localization"
+        x:Class="Watermelon.Desktop.Views.MainWindow"
+        x:DataType="vm:MainWindowViewModel"
+        Title="Watermelon"
+        Width="1180" Height="760"
+        MinWidth="900" MinHeight="600"
+        Background="{DynamicResource AppBackground}"
+        WindowStartupLocation="CenterScreen">
+
+  <Window.Resources>
+    <conv:EqualsConverter x:Key="Equals" />
+    <conv:NotEmptyConverter x:Key="NotEmpty" />
+    <conv:EmptyConverter x:Key="Empty" />
+  </Window.Resources>
+
+  <Grid ColumnDefinitions="228,*">
+
+    <!-- Sidebar -->
+    <Border Grid.Column="0"
+            Background="{DynamicResource Surface}"
+            BorderBrush="{DynamicResource Border}"
+            BorderThickness="0,0,1,0">
+      <Grid RowDefinitions="Auto,*,Auto">
+
+        <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="18,20,18,18" Spacing="10">
+          <Border Width="30" Height="30" CornerRadius="15" Background="{DynamicResource Brand}" ClipToBounds="True">
+            <Grid>
+              <Path Data="M6,7 C9,5 15,5 18,7 C21,9 22,14 20,18 C18,23 12,25 8,23 C4,21 2,16 4,11 C4.7,9.3 5.2,8 6,7 Z"
+                    Fill="#0B3D1E" Opacity="0.25" Stretch="Uniform" Margin="4" />
+              <Path Data="M15,8 L15,18 M12,15 L15,18 L18,15"
+                    Stroke="{DynamicResource OnBrand}" StrokeThickness="2.2"
+                    StrokeLineCap="Round" StrokeJoin="Round" />
+            </Grid>
+          </Border>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="Watermelon" FontWeight="SemiBold" FontSize="15" />
+            <TextBlock Text="{Binding StatusLabel}" Classes="caption" />
+          </StackPanel>
+        </StackPanel>
+
+        <StackPanel Grid.Row="1" Margin="10,0" Spacing="2">
+          <Button Classes="nav" Classes.active="{Binding CurrentKey, Converter={StaticResource Equals}, ConverterParameter=add}"
+                  Command="{Binding NavigateCommand}" CommandParameter="add">
+            <TextBlock Text="{loc:Loc nav.add}" />
+          </Button>
+          <Button Classes="nav" Classes.active="{Binding CurrentKey, Converter={StaticResource Equals}, ConverterParameter=queue}"
+                  Command="{Binding NavigateCommand}" CommandParameter="queue">
+            <TextBlock Text="{loc:Loc nav.queue}" />
+          </Button>
+          <Button Classes="nav" Classes.active="{Binding CurrentKey, Converter={StaticResource Equals}, ConverterParameter=library}"
+                  Command="{Binding NavigateCommand}" CommandParameter="library">
+            <TextBlock Text="{loc:Loc nav.library}" />
+          </Button>
+          <Button Classes="nav" Classes.active="{Binding CurrentKey, Converter={StaticResource Equals}, ConverterParameter=tools}"
+                  Command="{Binding NavigateCommand}" CommandParameter="tools">
+            <TextBlock Text="{loc:Loc nav.tools}" />
+          </Button>
+          <Button Classes="nav" Classes.active="{Binding CurrentKey, Converter={StaticResource Equals}, ConverterParameter=settings}"
+                  Command="{Binding NavigateCommand}" CommandParameter="settings">
+            <TextBlock Text="{loc:Loc nav.settings}" />
+          </Button>
+          <Button Classes="nav" Classes.active="{Binding CurrentKey, Converter={StaticResource Equals}, ConverterParameter=diagnostics}"
+                  Command="{Binding NavigateCommand}" CommandParameter="diagnostics">
+            <TextBlock Text="{loc:Loc nav.diagnostics}" />
+          </Button>
+        </StackPanel>
+
+        <StackPanel Grid.Row="2" Margin="14,0,14,16" Spacing="6">
+          <Border Height="1" Background="{DynamicResource Border}" Margin="0,0,0,8" />
+          <TextBlock Text="{Binding StatusLabel}" Classes="caption" />
+          <Button Classes="ghost" HorizontalAlignment="Left" Padding="0"
+                  Command="{Binding ShutdownCommand}">
+            <TextBlock Text="{loc:Loc common.close}" Classes="caption" />
+          </Button>
+        </StackPanel>
+
+      </Grid>
+    </Border>
+
+    <!-- Content -->
+    <Grid Grid.Column="1" RowDefinitions="Auto,*">
+
+      <Border Grid.Row="0" IsVisible="{Binding HasBanner}"
+              Background="{DynamicResource SurfaceAlt}"
+              BorderBrush="{DynamicResource WarningBrush}"
+              BorderThickness="0,0,0,1"
+              Padding="16,10">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Grid.Column="0" Text="{Binding Banner}" VerticalAlignment="Center" />
+          <Button Grid.Column="1" Classes="ghost" Command="{Binding DismissBannerCommand}">
+            <TextBlock Text="{loc:Loc common.close}" Classes="caption" />
+          </Button>
+        </Grid>
+      </Border>
+
+      <ContentControl Grid.Row="1" Content="{Binding CurrentPage}">
+        <ContentControl.DataTemplates>
+          <DataTemplate DataType="vm:AddViewModel">
+            <views:AddView />
+          </DataTemplate>
+          <DataTemplate DataType="vm:QueueViewModel">
+            <views:QueueView />
+          </DataTemplate>
+          <DataTemplate DataType="vm:LibraryViewModel">
+            <views:LibraryView />
+          </DataTemplate>
+          <DataTemplate DataType="vm:ToolsViewModel">
+            <views:ToolsView />
+          </DataTemplate>
+          <DataTemplate DataType="vm:SettingsViewModel">
+            <views:SettingsView />
+          </DataTemplate>
+          <DataTemplate DataType="vm:DiagnosticsViewModel">
+            <views:DiagnosticsView />
+          </DataTemplate>
+        </ContentControl.DataTemplates>
+      </ContentControl>
+
+    </Grid>
+
+  </Grid>
+</Window>

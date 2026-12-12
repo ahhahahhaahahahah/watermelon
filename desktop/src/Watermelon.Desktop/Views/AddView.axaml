@@ -1,0 +1,96 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Watermelon.Desktop.ViewModels"
+             xmlns:models="using:Watermelon.Desktop.Models"
+             xmlns:loc="using:Watermelon.Desktop.Localization"
+             x:Class="Watermelon.Desktop.Views.AddView"
+             x:DataType="vm:AddViewModel">
+
+  <ScrollViewer>
+    <StackPanel Margin="28,24" Spacing="18" MaxWidth="980" HorizontalAlignment="Stretch">
+
+      <StackPanel Spacing="4">
+        <TextBlock Text="{loc:Loc add.title}" Classes="h1" />
+        <TextBlock Text="{loc:Loc add.subtitle}" Classes="caption" />
+      </StackPanel>
+
+      <Border Classes="card">
+        <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
+          <TextBox Grid.Row="0" Grid.Column="0"
+                   Text="{Binding Url}"
+                   PlaceholderText="{loc:Loc add.url}"
+                   FontSize="14" />
+          <Button Grid.Row="0" Grid.Column="1" Classes="primary" Margin="10,0,0,0"
+                  Command="{Binding InspectCommand}"
+                  IsEnabled="{Binding !IsInspecting}">
+            <TextBlock Text="{loc:Loc add.inspect}" />
+          </Button>
+          <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Margin="0,8,0,0"
+                     Text="{Binding Status}" Classes="caption" />
+        </Grid>
+      </Border>
+
+      <Border Classes="card" IsVisible="{Binding !IsInspecting}">
+        <StackPanel Spacing="12">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Grid.Column="0" Text="{loc:Loc add.items}" Classes="h2" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+              <Button Classes="ghost" Command="{Binding SelectAllCommand}">
+                <TextBlock Text="{loc:Loc add.select_all}" Classes="caption" />
+              </Button>
+              <Button Classes="ghost" Command="{Binding SelectNoneCommand}">
+                <TextBlock Text="{loc:Loc add.select_none}" Classes="caption" />
+              </Button>
+            </StackPanel>
+          </Grid>
+
+          <ListBox ItemsSource="{Binding Items}" MaxHeight="360" Background="Transparent">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="models:ProbeItemRow">
+                <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,4">
+                  <CheckBox Grid.Column="0" IsChecked="{Binding IsSelected}" Margin="0,0,10,0" />
+                  <StackPanel Grid.Column="1" Spacing="2">
+                    <TextBlock Text="{Binding Title}" />
+                    <TextBlock Text="{Binding Subtitle}" Classes="caption" />
+                  </StackPanel>
+                  <Border Grid.Column="2" Classes="pill" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Duration}" Classes="caption" />
+                  </Border>
+                </Grid>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+
+          <TextBlock Text="{loc:Loc add.nothing}" Classes="caption"
+                     IsVisible="{Binding Items.Count, Converter={StaticResource Zero}}" />
+        </StackPanel>
+      </Border>
+
+      <Border Classes="card">
+        <StackPanel Spacing="12">
+          <TextBlock Text="{loc:Loc add.quality}" Classes="h2" />
+          <Grid ColumnDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="12">
+            <ComboBox Grid.Column="0" Width="160"
+                      ItemsSource="{Binding FormatPresets}"
+                      SelectedItem="{Binding FormatPreset}"
+                      IsEnabled="{Binding !AudioOnly}" />
+            <CheckBox Grid.Column="1" Content="{loc:Loc add.audio}"
+                      IsChecked="{Binding AudioOnly}" />
+            <ComboBox Grid.Column="2" Width="120"
+                      ItemsSource="{Binding AudioFormats}"
+                      SelectedItem="{Binding AudioFormat}"
+                      IsVisible="{Binding AudioOnly}" />
+            <Button Grid.Column="3" Classes="primary"
+                    Command="{Binding CreateCommand}"
+                    IsEnabled="{Binding CanCreate}">
+              <TextBlock Text="{loc:Loc add.download}" />
+            </Button>
+          </Grid>
+          <TextBlock Text="{Binding Error}" Foreground="{DynamicResource DangerBrush}"
+                     IsVisible="{Binding Error, Converter={StaticResource NotEmpty}}" />
+        </StackPanel>
+      </Border>
+
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

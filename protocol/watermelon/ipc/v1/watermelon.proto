@@ -1,0 +1,586 @@
+syntax = "proto3";
+
+package watermelon.v1;
+
+option csharp_namespace = "Watermelon.Ipc.V1";
+
+// A single framed message. Frames are length-prefixed with a 4 byte
+// little-endian size, followed by the encoded message.
+message Frame {
+  uint64 request_id = 1;
+  oneof kind {
+    Hello hello = 2;
+    HelloAck hello_ack = 3;
+    Request request = 4;
+    Response response = 5;
+    Event event = 6;
+    Cancel cancel = 7;
+  }
+}
+
+message Hello {
+  uint32 protocol_major = 1;
+  uint32 protocol_minor = 2;
+  string client_name = 3;
+  uint64 last_event_seq = 4;
+}
+
+message HelloAck {
+  uint32 protocol_major = 1;
+  uint32 protocol_minor = 2;
+  string core_version = 3;
+  bool resync_required = 4;
+}
+
+message Cancel {
+  uint64 request_id = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Requests
+// ---------------------------------------------------------------------------
+
+message Request {
+  oneof kind {
+    SystemSnapshotRequest system_snapshot = 1;
+    SystemInfoRequest system_info = 2;
+    SystemShutdownRequest system_shutdown = 3;
+    ProbeRunRequest probe_run = 4;
+    ProbeCancelRequest probe_cancel = 5;
+    JobCreateRequest jobs_create = 6;
+    JobListRequest jobs_list = 7;
+    JobIdRequest jobs_get = 8;
+    JobIdRequest jobs_pause = 9;
+    JobIdRequest jobs_resume = 10;
+    JobIdRequest jobs_cancel = 11;
+    JobIdRequest jobs_remove = 12;
+    JobIdRequest jobs_retry_failed = 13;
+    TaskListRequest tasks_list = 14;
+    TaskIdRequest tasks_retry = 15;
+    TaskIdRequest tasks_cancel = 16;
+    TaskIdRequest tasks_get = 17;
+    LibrarySearchRequest library_search = 18;
+    LibraryRecentRequest library_recent = 19;
+    LibraryIdRequest library_get = 20;
+    LibraryIdRequest library_delete = 21;
+    LibraryIdRequest library_reveal = 22;
+    LibraryIdRequest library_open = 23;
+    SettingsGetRequest settings_get = 24;
+    SettingsUpdateRequest settings_update = 25;
+    ProfilesListRequest profiles_list = 26;
+    ProfileUpsertRequest profiles_upsert = 27;
+    ProfileIdRequest profiles_delete = 28;
+    NamingPreviewRequest naming_preview = 29;
+    ToolsListRequest tools_list = 30;
+    ToolsInstallRequest tools_install = 31;
+    ToolsActivateRequest tools_activate = 32;
+    ToolsRemoveRequest tools_remove = 33;
+    ToolsCheckRequest tools_check = 34;
+    LogsTailRequest logs_tail = 35;
+    DiagnosticsExportRequest diagnostics_export = 36;
+    ShellOpenRequest shell_open = 37;
+    OutputRootsRequest output_roots_list = 38;
+    OutputRootAddRequest output_roots_add = 39;
+    UpdateCheckRequest update_check = 40;
+    UpdateInstallRequest update_install = 41;
+  }
+}
+
+message SystemSnapshotRequest {}
+
+message SystemInfoRequest {}
+
+message SystemShutdownRequest {
+  bool pause_active = 1;
+}
+
+message ProbeRunRequest {
+  string url = 1;
+  DownloadOptionsDto options = 2;
+}
+
+message ProbeCancelRequest {
+  string probe_id = 1;
+}
+
+message JobCreateRequest {
+  string request_id = 1;
+  string probe_id = 2;
+  repeated uint32 selection = 3;
+  string profile_id = 4;
+  DownloadOptionsDto options = 5;
+  string title = 6;
+}
+
+message JobListRequest {
+  uint32 limit = 1;
+}
+
+message JobIdRequest {
+  string job_id = 1;
+}
+
+message TaskListRequest {
+  string job_id = 1;
+  uint32 offset = 2;
+  uint32 limit = 3;
+}
+
+message TaskIdRequest {
+  string task_id = 1;
+}
+
+message LibrarySearchRequest {
+  string query = 1;
+  uint32 offset = 2;
+  uint32 limit = 3;
+}
+
+message LibraryRecentRequest {
+  uint32 limit = 1;
+}
+
+message LibraryIdRequest {
+  string entry_id = 1;
+  bool delete_files = 2;
+}
+
+message SettingsGetRequest {}
+
+message SettingsUpdateRequest {
+  SettingsDto settings = 1;
+}
+
+message ProfilesListRequest {}
+
+message ProfileUpsertRequest {
+  ProfileDto profile = 1;
+}
+
+message ProfileIdRequest {
+  string profile_id = 1;
+}
+
+message NamingPreviewRequest {
+  NamingTemplatesDto templates = 1;
+  map<string, string> fields = 2;
+  uint32 index = 3;
+}
+
+message ToolsListRequest {}
+
+message ToolsInstallRequest {
+  string manifest_url = 1;
+}
+
+message ToolsActivateRequest {
+  string set_id = 1;
+}
+
+message ToolsRemoveRequest {
+  string set_id = 1;
+}
+
+message ToolsCheckRequest {
+  string set_id = 1;
+}
+
+message LogsTailRequest {
+  uint32 lines = 1;
+}
+
+message DiagnosticsExportRequest {}
+
+message ShellOpenRequest {
+  string path = 1;
+  bool reveal = 2;
+}
+
+message OutputRootsRequest {}
+
+message OutputRootAddRequest {
+  string path = 1;
+}
+
+message UpdateCheckRequest {}
+
+message UpdateInstallRequest {
+  string version = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Responses
+// ---------------------------------------------------------------------------
+
+message Response {
+  oneof kind {
+    ErrorDto error = 1;
+    EmptyResponse empty = 2;
+    SnapshotDto snapshot = 3;
+    SystemInfoDto system_info = 4;
+    ProbeStartedDto probe_started = 5;
+    JobDto job = 6;
+    JobListDto jobs = 7;
+    TaskDto task = 8;
+    TaskListDto tasks = 9;
+    LibraryEntryDto library_entry = 10;
+    LibraryListDto library = 11;
+    SettingsDto settings = 12;
+    ProfileListDto profiles = 13;
+    NamingPreviewDto naming_preview = 14;
+    ToolchainListDto tools = 15;
+    LogsDto logs = 16;
+    DiagnosticsDto diagnostics = 17;
+    OutputRootListDto output_roots = 18;
+    StringResponseDto text = 19;
+    UpdateInfoDto update_info = 20;
+  }
+}
+
+message UpdateInfoDto {
+  string current_version = 1;
+  string available_version = 2;
+  string url = 3;
+  string sha256 = 4;
+  string notes = 5;
+  bool available = 6;
+}
+
+message EmptyResponse {}
+
+message ErrorDto {
+  string code = 1;
+  string message = 2;
+  string trace_id = 3;
+  repeated string parameters = 4;
+}
+
+message StringResponseDto {
+  string value = 1;
+}
+
+message SystemInfoDto {
+  string core_version = 1;
+  string protocol_version = 2;
+  string os = 3;
+  string data_dir = 4;
+  uint64 database_size_bytes = 5;
+  uint64 free_disk_bytes = 6;
+  uint32 active_tasks = 7;
+  uint32 pending_tasks = 8;
+  bool toolchain_ready = 9;
+}
+
+message SnapshotDto {
+  uint64 seq = 1;
+  repeated JobDto jobs = 2;
+  repeated TaskDto tasks = 3;
+  repeated LibraryEntryDto library = 4;
+  SettingsDto settings = 5;
+  repeated ProfileDto profiles = 6;
+  ToolchainDto toolchain = 7;
+  repeated OutputRootDto output_roots = 8;
+  repeated TaskProgressDto progress = 9;
+}
+
+message ProbeStartedDto {
+  string probe_id = 1;
+}
+
+message ProbeItemDto {
+  uint32 index = 1;
+  string source_id = 2;
+  string url = 3;
+  string title = 4;
+  string uploader = 5;
+  uint64 duration_seconds = 6;
+  bool has_duration = 7;
+  string thumbnail_url = 8;
+  bool already_downloaded = 9;
+}
+
+message JobDto {
+  string id = 1;
+  string source_url = 2;
+  string engine_id = 3;
+  string title = 4;
+  string state = 5;
+  DownloadOptionsDto options = 6;
+  uint64 manifest_total = 7;
+  uint32 materialized_count = 8;
+  string created_at = 9;
+  string updated_at = 10;
+  ErrorDto error = 11;
+  uint64 completed_tasks = 12;
+  uint64 failed_tasks = 13;
+}
+
+message JobListDto {
+  repeated JobDto jobs = 1;
+}
+
+message TaskDto {
+  string id = 1;
+  string job_id = 2;
+  uint32 index = 3;
+  string title = 4;
+  string uploader = 5;
+  string url = 6;
+  string host = 7;
+  string state = 8;
+  uint32 attempts = 9;
+  string created_at = 10;
+  string updated_at = 11;
+  ErrorDto error = 12;
+  uint64 size_bytes = 13;
+}
+
+message TaskListDto {
+  repeated TaskDto tasks = 1;
+  uint64 total = 2;
+}
+
+message ArtifactDto {
+  string id = 1;
+  string kind = 2;
+  string relative_path = 3;
+  uint64 size_bytes = 4;
+  string absolute_path = 5;
+}
+
+message LibraryEntryDto {
+  string id = 1;
+  string task_id = 2;
+  string source_url = 3;
+  string engine_id = 4;
+  string title = 5;
+  string uploader = 6;
+  uint64 duration_seconds = 7;
+  bool has_duration = 8;
+  string created_at = 9;
+  repeated ArtifactDto artifacts = 10;
+  string thumbnail_path = 11;
+}
+
+message LibraryListDto {
+  repeated LibraryEntryDto entries = 1;
+}
+
+message DownloadOptionsDto {
+  string format_preset = 1;
+  string format_id = 2;
+  string container = 3;
+  string audio_format = 4;
+  bool write_subs = 5;
+  repeated string sub_languages = 6;
+  bool embed_subs = 7;
+  bool write_thumbnail = 8;
+  bool embed_thumbnail = 9;
+  bool embed_metadata = 10;
+  bool embed_chapters = 11;
+  string sponsorblock = 12;
+  string cookie_source_kind = 13;
+  string cookie_source_value = 14;
+  string proxy = 15;
+  string impersonate = 16;
+  uint32 rate_limit_kib = 17;
+  bool has_rate_limit = 18;
+  uint32 retries = 19;
+  uint32 concurrent_fragments = 20;
+  bool aria2c_enabled = 21;
+  uint32 aria2c_connections = 22;
+  uint32 aria2c_split = 23;
+  uint32 aria2c_min_split_size_mb = 24;
+  string output_root_id = 25;
+}
+
+message NamingTemplatesDto {
+  string video = 1;
+  string audio = 2;
+  string gallery = 3;
+}
+
+message NamingPreviewDto {
+  string path = 1;
+  bool valid = 2;
+  string error = 3;
+}
+
+message SettingsDto {
+  uint32 max_concurrent_tasks = 1;
+  uint32 max_per_host = 2;
+  uint32 materialize_window = 3;
+  uint32 probe_max_items = 4;
+  bool notifications_enabled = 5;
+  bool minimize_to_tray = 6;
+  bool autostart = 7;
+  string theme = 8;
+  string language = 9;
+  string toolchain_manifest_url = 10;
+  string update_manifest_url = 11;
+  bool check_updates_on_start = 12;
+  uint32 keep_toolchain_sets = 13;
+  uint32 log_retention_days = 14;
+  string default_output_root_id = 15;
+}
+
+message ProfileDto {
+  string id = 1;
+  string name = 2;
+  bool is_default = 3;
+  DownloadOptionsDto options = 4;
+  NamingTemplatesDto naming = 5;
+}
+
+message ProfileListDto {
+  repeated ProfileDto profiles = 1;
+}
+
+message ToolchainComponentDto {
+  string component_id = 1;
+  string version = 2;
+  string path = 3;
+  string license = 4;
+  string source_url = 5;
+}
+
+message ToolchainDto {
+  string set_id = 1;
+  string installed_at = 2;
+  bool active = 3;
+  string health = 4;
+  repeated ToolchainComponentDto components = 5;
+  repeated string capabilities = 6;
+}
+
+message ToolchainListDto {
+  repeated ToolchainDto sets = 1;
+  string active_set_id = 2;
+}
+
+message LogsDto {
+  repeated string lines = 1;
+}
+
+message DiagnosticsDto {
+  string payload = 1;
+}
+
+message OutputRootDto {
+  string id = 1;
+  string path = 2;
+}
+
+message OutputRootListDto {
+  repeated OutputRootDto roots = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Events
+// ---------------------------------------------------------------------------
+
+message Event {
+  uint64 seq = 1;
+  oneof kind {
+    JobChangedEvent job_changed = 2;
+    TaskChangedEvent task_changed = 3;
+    TaskProgressDto task_progress = 4;
+    JobProgressDto job_progress = 5;
+    ProbeEventDto probe = 6;
+    ToolchainChangedEvent toolchain_changed = 7;
+    LibraryChangedEvent library_changed = 8;
+    WarningEvent warning = 9;
+    ShuttingDownEvent shutting_down = 10;
+    ToolchainInstallProgressEvent toolchain_install_progress = 11;
+  }
+}
+
+message ToolchainInstallProgressEvent {
+  string stage = 1;
+  string component = 2;
+  uint64 downloaded = 3;
+  uint64 total = 4;
+  bool has_total = 5;
+  string set_id = 6;
+  string error = 7;
+}
+
+message JobChangedEvent {
+  JobDto job = 1;
+}
+
+message TaskChangedEvent {
+  TaskDto task = 1;
+}
+
+message TaskProgressDto {
+  string task_id = 1;
+  string job_id = 2;
+  string phase = 3;
+  uint32 item_index = 4;
+  uint32 item_count = 5;
+  uint64 downloaded_bytes = 6;
+  uint64 total_bytes = 7;
+  bool has_total = 8;
+  bool total_is_estimate = 9;
+  uint64 speed_bytes_per_second = 10;
+  uint64 eta_seconds = 11;
+  bool has_eta = 12;
+  string message = 13;
+}
+
+message JobProgressDto {
+  string job_id = 1;
+  uint64 completed_tasks = 2;
+  uint64 failed_tasks = 3;
+  uint64 total_tasks = 4;
+  uint64 downloaded_bytes = 5;
+  uint64 total_bytes = 6;
+  uint64 speed_bytes_per_second = 7;
+  uint64 eta_seconds = 8;
+  bool has_eta = 9;
+}
+
+message ProbeEventDto {
+  string probe_id = 1;
+  oneof kind {
+    ProbeItemEventDto item = 2;
+    ProbeProgressEventDto progress = 3;
+    ProbeFinishedEventDto finished = 4;
+  }
+}
+
+message ProbeItemEventDto {
+  ProbeItemDto item = 1;
+  uint64 received = 2;
+  uint64 total_hint = 3;
+  bool has_total_hint = 4;
+}
+
+message ProbeProgressEventDto {
+  uint64 received = 1;
+  uint64 total_hint = 2;
+  bool has_total_hint = 3;
+}
+
+message ProbeFinishedEventDto {
+  string title = 1;
+  uint64 total = 2;
+  bool truncated = 3;
+  ErrorDto error = 4;
+}
+
+message ToolchainChangedEvent {
+  ToolchainDto toolchain = 1;
+}
+
+message LibraryChangedEvent {
+  LibraryEntryDto entry = 1;
+}
+
+message WarningEvent {
+  string code = 1;
+  string message = 2;
+}
+
+message ShuttingDownEvent {}

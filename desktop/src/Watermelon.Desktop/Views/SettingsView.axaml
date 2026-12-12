@@ -1,0 +1,111 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Watermelon.Desktop.ViewModels"
+             xmlns:ipc="using:Watermelon.Ipc.V1"
+             xmlns:loc="using:Watermelon.Desktop.Localization"
+             x:Class="Watermelon.Desktop.Views.SettingsView"
+             x:DataType="vm:SettingsViewModel">
+
+  <ScrollViewer>
+    <StackPanel Margin="24,20" Spacing="16" MaxWidth="860" HorizontalAlignment="Stretch">
+
+      <TextBlock Text="{loc:Loc settings.title}" Classes="h1" />
+
+      <Border Classes="card">
+        <StackPanel Spacing="12">
+          <TextBlock Text="{loc:Loc settings.downloads}" Classes="h2" />
+          <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto" RowSpacing="10">
+            <TextBlock Grid.Row="0" Grid.Column="0" Text="{loc:Loc settings.concurrent}"
+                       VerticalAlignment="Center" />
+            <NumericUpDown Grid.Row="0" Grid.Column="1" Width="140"
+                           Minimum="1" Maximum="16"
+                           Value="{Binding MaxConcurrentTasks}" />
+            <TextBlock Grid.Row="1" Grid.Column="0" Text="{loc:Loc settings.per_host}"
+                       VerticalAlignment="Center" />
+            <NumericUpDown Grid.Row="1" Grid.Column="1" Width="140"
+                           Minimum="1" Maximum="8"
+                           Value="{Binding MaxPerHost}" />
+            <TextBlock Grid.Row="2" Grid.Column="0" Text="{loc:Loc settings.probe_limit}"
+                       VerticalAlignment="Center" />
+            <NumericUpDown Grid.Row="2" Grid.Column="1" Width="140"
+                           Minimum="100" Maximum="200000" Increment="500"
+                           Value="{Binding ProbeMaxItems}" />
+          </Grid>
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Grid.Column="0" Text="{loc:Loc settings.window}" VerticalAlignment="Center" />
+            <NumericUpDown Grid.Column="1" Width="140" Minimum="10" Maximum="5000" Increment="50"
+                           Value="{Binding MaterializeWindow}" />
+          </Grid>
+        </StackPanel>
+      </Border>
+
+      <Border Classes="card">
+        <StackPanel Spacing="12">
+          <TextBlock Text="{loc:Loc settings.output_roots}" Classes="h2" />
+          <ItemsControl ItemsSource="{Binding OutputRoots}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="ipc:OutputRootDto">
+                <TextBlock Text="{Binding Path}" Classes="caption mono" Margin="0,3" />
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBox Grid.Column="0" Text="{Binding NewFolder}" PlaceholderText="C:\Downloads\Watermelon" />
+            <Button Grid.Column="1" Margin="10,0,0,0" Command="{Binding AddRootCommand}">
+              <TextBlock Text="{loc:Loc settings.add_folder}" />
+            </Button>
+          </Grid>
+        </StackPanel>
+      </Border>
+
+      <Border Classes="card">
+        <StackPanel Spacing="12">
+          <TextBlock Text="{loc:Loc settings.appearance}" Classes="h2" />
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Grid.Column="0" Text="{loc:Loc settings.theme}" VerticalAlignment="Center" />
+            <ComboBox Grid.Column="1" Width="180"
+                      ItemsSource="{Binding Themes}"
+                      SelectedItem="{Binding Theme}" />
+          </Grid>
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Grid.Column="0" Text="{loc:Loc settings.language}" VerticalAlignment="Center" />
+            <ComboBox Grid.Column="1" Width="180"
+                      ItemsSource="{Binding Languages}"
+                      SelectedItem="{Binding Language}" />
+          </Grid>
+          <CheckBox Content="{loc:Loc settings.notifications}" IsChecked="{Binding NotificationsEnabled}" />
+          <CheckBox Content="{loc:Loc settings.tray}" IsChecked="{Binding MinimizeToTray}" />
+          <CheckBox Content="{loc:Loc settings.autostart}" IsChecked="{Binding Autostart}" />
+          <CheckBox Content="{loc:Loc settings.updates}" IsChecked="{Binding CheckUpdates}" />
+        </StackPanel>
+      </Border>
+
+      <Border Classes="card">
+        <StackPanel Spacing="10">
+          <TextBlock Text="{loc:Loc settings.manifests}" Classes="h2" />
+          <TextBlock Text="{loc:Loc settings.manifests.toolchain}" Classes="caption" />
+          <TextBox Text="{Binding ToolchainManifestUrl}" Classes="mono" />
+          <TextBlock Text="{loc:Loc settings.manifests.application}" Classes="caption" />
+          <TextBox Text="{Binding UpdateManifestUrl}" Classes="mono" />
+          <StackPanel Orientation="Horizontal" Spacing="10">
+            <Button Command="{Binding CheckUpdatesCommand}">
+              <TextBlock Text="{loc:Loc settings.updates}" />
+            </Button>
+            <TextBlock Text="{Binding UpdateInfo}" Classes="caption" VerticalAlignment="Center" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <StackPanel Orientation="Horizontal" Spacing="12">
+        <Button Classes="primary" Command="{Binding SaveCommand}">
+          <TextBlock Text="{loc:Loc settings.save}" />
+        </Button>
+        <TextBlock Text="{Binding Status}" Classes="caption" VerticalAlignment="Center" />
+      </StackPanel>
+
+      <TextBlock Text="{Binding Error}" Foreground="{DynamicResource DangerBrush}"
+                 IsVisible="{Binding Error, Converter={StaticResource NotEmpty}}" />
+
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

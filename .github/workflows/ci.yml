@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  core:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust components
+        run: rustup component add rustfmt clippy
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Build
+        run: cargo build --release
+      - name: Release configuration
+        run: cargo run --release --manifest-path core/xtask/Cargo.toml -- verify-config
+      - name: Architecture
+        run: cargo run --release --manifest-path core/xtask/Cargo.toml -- check-architecture
+
+  desktop:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Build
+        run: dotnet build desktop/Watermelon.sln -c Release
+
+  secrets:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reject committed signing keys
+        shell: pwsh
+        run: |
+          if (Test-Path 'secrets') { throw 'the secrets directory must not be committed' }
+          $tracked = git ls-files | Select-String -Pattern 'manifest-signing-key'
+          if ($tracked) { throw 'a signing key is tracked by git' }
+          Write-Host 'No signing key is tracked'

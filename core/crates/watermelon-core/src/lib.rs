@@ -1,0 +1,24 @@
+//! Watermelon core.
+//!
+//! The core owns the queue, the engines, the database and the library. It runs
+//! as a separate process and serves every client over the typed IPC channel.
+
+pub mod api;
+pub mod context;
+pub mod engine_registry;
+pub mod events;
+pub mod mapping;
+pub mod probe;
+pub mod progress;
+pub mod scheduler;
+pub mod services;
+pub mod updates;
+
+pub use api::ApiService;
+pub use context::CoreContext;
+pub use engine_registry::EngineRegistry;
+pub use events::DomainEventBus;
+pub use probe::ProbeService;
+pub use progress::ProgressCache;
+pub use scheduler::{Scheduler, SchedulerCommand};
+pub use updates::UpdateService;

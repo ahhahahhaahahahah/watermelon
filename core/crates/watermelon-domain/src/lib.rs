@@ -1,0 +1,48 @@
+//! Domain model of Watermelon.
+//!
+//! This crate contains entities, value objects, state machines and naming
+//! rules. It has no dependency on storage, networking, processes or UI, so the
+//! rules can be exercised and reused by any host.
+
+pub mod artifact;
+pub mod capability;
+pub mod engine;
+pub mod error;
+pub mod ids;
+pub mod job;
+pub mod library;
+pub mod manifest;
+pub mod naming;
+pub mod options;
+pub mod profile;
+pub mod progress;
+pub mod settings;
+pub mod state;
+pub mod task;
+pub mod toolchain;
+
+pub use artifact::{Artifact, ArtifactKind};
+pub use capability::{Capability, CapabilitySet};
+pub use engine::{EngineErrorInfo, EngineErrorKind, EngineHealth};
+pub use error::DomainError;
+pub use ids::{
+    ArtifactId, JobId, LibraryEntryId, OutputRootId, ProbeId, ProfileId, RequestId, TaskId,
+    ToolchainSetId,
+};
+pub use job::{EngineId, ErrorInfo, Job};
+pub use library::LibraryEntry;
+pub use manifest::{JobManifest, MediaItem};
+pub use naming::{render_path, NamingTemplates, SafeRelativePath, Template, TemplateContext};
+pub use options::{
+    Aria2cOptions, AudioFormat, Container, CookieSource, DownloadOptions, FormatPreset,
+    SponsorBlockMode,
+};
+pub use profile::Profile;
+pub use progress::{JobProgress, TaskProgress, TransferPhase};
+pub use settings::{
+    default_toolchain_manifest_url, default_update_manifest_url, AppSettings, Language, OutputRoot,
+    ThemeMode, REPOSITORY_FROM_ENV, REPOSITORY_SLUG, TOOLCHAIN_RELEASE_TAG,
+};
+pub use state::{JobState, TaskState};
+pub use task::Task;
+pub use toolchain::{ToolchainComponentRecord, ToolchainRecord};

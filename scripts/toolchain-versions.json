@@ -1,0 +1,68 @@
+{
+  "python": {
+    "repository": "astral-sh/python-build-standalone",
+    "series": "3.13",
+    "asset_pattern": "^cpython-3\\.13\\..*-x86_64-pc-windows-msvc-install_only\\.tar\\.gz$",
+    "license": "PSF-2.0",
+    "source_url": "https://github.com/astral-sh/python-build-standalone"
+  },
+  "ffmpeg": {
+    "url": "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+    "sha256_url": "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256",
+    "license": "GPL-2.0-or-later",
+    "source_url": "https://ffmpeg.org"
+  },
+  "deno": {
+    "repository": "denoland/deno",
+    "asset": "deno-x86_64-pc-windows-msvc.zip",
+    "license": "MIT",
+    "source_url": "https://github.com/denoland/deno"
+  },
+  "aria2": {
+    "repository": "aria2/aria2",
+    "asset_pattern": "win-64bit",
+    "license": "GPL-2.0-or-later",
+    "source_url": "https://github.com/aria2/aria2"
+  },
+  "requirements": [
+    "yt-dlp",
+    "curl_cffi",
+    "mutagen",
+    "brotli",
+    "certifi",
+    "pycryptodomex",
+    "websockets"
+  ],
+  "license_overrides": {
+    "yt-dlp": "Unlicense",
+    "curl_cffi": "MIT",
+    "mutagen": "GPL-2.0-or-later",
+    "brotli": "MIT",
+    "certifi": "MPL-2.0",
+    "pycryptodomex": "BSD-2-Clause",
+    "websockets": "BSD-3-Clause",
+    "cffi": "MIT",
+    "pycparser": "BSD-3-Clause",
+    "typing-extensions": "PSF-2.0",
+    "charset-normalizer": "MIT",
+    "idna": "BSD-3-Clause",
+    "urllib3": "MIT",
+    "requests": "Apache-2.0"
+  },
+  "source_overrides": {
+    "yt-dlp": "https://github.com/yt-dlp/yt-dlp",
+    "curl_cffi": "https://github.com/lexiforest/curl_cffi",
+    "mutagen": "https://github.com/quodlibet/mutagen",
+    "brotli": "https://github.com/google/brotli",
+    "certifi": "https://github.com/certifi/python-certifi",
+    "pycryptodomex": "https://github.com/Legrandin/pycryptodome",
+    "websockets": "https://github.com/python-websockets/websockets",
+    "cffi": "https://github.com/python-cffi/cffi",
+    "pycparser": "https://github.com/eliben/pycparser",
+    "typing-extensions": "https://github.com/python/typing_extensions",
+    "charset-normalizer": "https://github.com/jawah/charset_normalizer",
+    "idna": "https://github.com/kjd/idna",
+    "urllib3": "https://github.com/urllib3/urllib3",
+    "requests": "https://github.com/psf/requests"
+  }
+}

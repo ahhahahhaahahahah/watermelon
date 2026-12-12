@@ -1,0 +1,25 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:conv="using:Watermelon.Desktop.Converters"
+             x:Class="Watermelon.Desktop.App"
+             RequestedThemeVariant="Default">
+
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceInclude Source="avares://Watermelon/Themes/Tokens.axaml" />
+      </ResourceDictionary.MergedDictionaries>
+      <conv:EqualsConverter x:Key="Equals" />
+      <conv:NotEmptyConverter x:Key="NotEmpty" />
+      <conv:EmptyConverter x:Key="Empty" />
+      <conv:ZeroConverter x:Key="Zero" />
+    </ResourceDictionary>
+  </Application.Resources>
+
+  <Application.Styles>
+    <FluentTheme />
+    <StyleInclude Source="avares://Watermelon/Themes/Styles.axaml" />
+    <StyleInclude Source="avares://Watermelon/Themes/Controls.axaml" />
+  </Application.Styles>
+
+</Application>

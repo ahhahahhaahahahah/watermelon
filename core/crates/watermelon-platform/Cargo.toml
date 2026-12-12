@@ -1,0 +1,13 @@
+[package]
+name = "watermelon-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+windows.workspace = true
+watermelon-ports = { path = "../watermelon-ports" }

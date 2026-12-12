@@ -1,0 +1,202 @@
+//! Argument construction for yt-dlp.
+
+use watermelon_domain::{
+    AudioFormat, Container, CookieSource, DownloadOptions, FormatPreset, SponsorBlockMode,
+};
+use watermelon_engine_api::{DownloadRequest, ProbeRequest, ToolchainPaths};
+
+/// Prefix used by the progress template. A unique prefix means a progress line
+/// can never be confused with a regular log line.
+pub const PROGRESS_PREFIX: &str = "WM_PROGRESS|";
+
+fn format_selector(options: &DownloadOptions) -> String {
+    if let Some(format_id) = &options.format_id {
+        return format_id.clone();
+    }
+    if options.format_preset == FormatPreset::Audio {
+        return "bestaudio/b".to_string();
+    }
+    match options.format_preset.max_height() {
+        Some(height) => format!("bv*[height<={height}]+ba/b[height<={height}]/b"),
+        None => "bv*+ba/b".to_string(),
+    }
+}
+
+fn audio_format(format: AudioFormat) -> &'static str {
+    format.as_str()
+}
+
+fn container_name(container: Container) -> &'static str {
+    container.as_str()
+}
+
+fn append_network_options(args: &mut Vec<String>, options: &DownloadOptions) {
+    if let Some(proxy) = &options.proxy {
+        args.push("--proxy".to_string());
+        args.push(proxy.clone());
+    }
+    if let Some(impersonate) = &options.impersonate {
+        args.push("--impersonate".to_string());
+        args.push(impersonate.clone());
+    }
+    if let Some(rate) = options.rate_limit_kib {
+        args.push("--limit-rate".to_string());
+        args.push(format!("{rate}K"));
+    }
+    match &options.cookies {
+        CookieSource::None => {}
+        CookieSource::Browser(browser) => {
+            args.push("--cookies-from-browser".to_string());
+            args.push(browser.clone());
+        }
+        CookieSource::File(path) => {
+            args.push("--cookies".to_string());
+            args.push(path.clone());
+        }
+    }
+}
+
+/// Builds probe arguments. A single JSON document describes the container and
+/// its first entry; streaming probe uses one JSON line per entry.
+pub fn probe_container_args(paths: &ToolchainPaths, request: &ProbeRequest) -> Vec<String> {
+    let mut args = base_args(paths);
+    args.push("--dump-single-json".to_string());
+    args.push("--flat-playlist".to_string());
+    args.push("--playlist-end".to_string());
+    args.push("1".to_string());
+    args.push("--skip-download".to_string());
+    append_network_options(&mut args, &request.options);
+    args.push(request.url.clone());
+    args
+}
+
+pub fn probe_stream_args(paths: &ToolchainPaths, request: &ProbeRequest) -> Vec<String> {
+    let mut args = base_args(paths);
+    args.push("--dump-json".to_string());
+    args.push("--flat-playlist".to_string());
+    args.push("--skip-download".to_string());
+    args.push("--playlist-end".to_string());
+    args.push(request.max_items.to_string());
+    append_network_options(&mut args, &request.options);
+    args.push(request.url.clone());
+    args
+}
+
+/// Arguments shared by every invocation. The global user configuration is
+/// ignored and the cache is disabled so a job is reproducible.
+pub fn base_args(paths: &ToolchainPaths) -> Vec<String> {
+    vec![
+        "-m".to_string(),
+        "yt_dlp".to_string(),
+        "--ignore-config".to_string(),
+        "--no-color".to_string(),
+        "--no-cache-dir".to_string(),
+        "--no-mtime".to_string(),
+        "--no-write-playlist-metafiles".to_string(),
+        "--socket-timeout".to_string(),
+        "30".to_string(),
+        "--ffmpeg-location".to_string(),
+        paths.ffmpeg_dir.to_string_lossy().to_string(),
+    ]
+}
+
+pub fn download_args(paths: &ToolchainPaths, request: &DownloadRequest) -> Vec<String> {
+    let options = &request.options;
+    let mut args = base_args(paths);
+
+    args.push("--newline".to_string());
+    args.push("--progress".to_string());
+    args.push("--progress-template".to_string());
+    args.push(format!(
+        "download:{PROGRESS_PREFIX}%(progress.status)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.fragment_index)s|%(progress.fragment_count)s"
+    ));
+    args.push("--write-info-json".to_string());
+
+    args.push("--paths".to_string());
+    args.push(request.staging_dir.to_string_lossy().to_string());
+    args.push("--output".to_string());
+    args.push("%(id)s.%(ext)s".to_string());
+
+    args.push("--retries".to_string());
+    args.push(options.retries.to_string());
+    args.push("--fragment-retries".to_string());
+    args.push(options.retries.to_string());
+    args.push("--concurrent-fragments".to_string());
+    args.push(options.concurrent_fragments.to_string());
+
+    args.push("--format".to_string());
+    args.push(format_selector(options));
+
+    if options.format_preset == FormatPreset::Audio {
+        args.push("--extract-audio".to_string());
+        args.push("--audio-format".to_string());
+        args.push(audio_format(options.audio_format).to_string());
+        args.push("--audio-quality".to_string());
+        args.push("0".to_string());
+    }
+
+    if let Some(container) = options.container {
+        args.push("--merge-output-format".to_string());
+        args.push(container_name(container).to_string());
+    }
+
+    if options.write_subs {
+        args.push("--write-subs".to_string());
+        args.push("--sub-langs".to_string());
+        args.push(options.sub_languages.join(","));
+        if options.embed_subs {
+            args.push("--embed-subs".to_string());
+        }
+    }
+
+    if options.write_thumbnail {
+        args.push("--write-thumbnail".to_string());
+    }
+    if options.embed_thumbnail {
+        args.push("--embed-thumbnail".to_string());
+    }
+    if options.embed_metadata {
+        args.push("--embed-metadata".to_string());
+    }
+    if options.embed_chapters {
+        args.push("--embed-chapters".to_string());
+    }
+
+    match options.sponsorblock {
+        SponsorBlockMode::Disabled => {}
+        SponsorBlockMode::Mark => {
+            args.push("--sponsorblock-mark".to_string());
+            args.push("default".to_string());
+        }
+        SponsorBlockMode::Remove => {
+            args.push("--sponsorblock-remove".to_string());
+            args.push("default".to_string());
+        }
+    }
+
+    if options.aria2c.enabled {
+        args.push("--downloader".to_string());
+        args.push("aria2c".to_string());
+        args.push("--downloader-args".to_string());
+        args.push(format!(
+            "aria2c:-x {} -s {} -k {}M --file-allocation=none",
+            options.aria2c.connections, options.aria2c.split, options.aria2c.min_split_size_mb
+        ));
+    }
+
+    append_network_options(&mut args, options);
+
+    match (&request.playlist_url, request.playlist_index) {
+        (Some(playlist_url), Some(index)) => {
+            args.push("--playlist-items".to_string());
+            args.push(index.to_string());
+            args.push(playlist_url.clone());
+        }
+        _ => {
+            args.push("--no-playlist".to_string());
+            args.push(request.url.clone());
+        }
+    }
+
+    args
+}

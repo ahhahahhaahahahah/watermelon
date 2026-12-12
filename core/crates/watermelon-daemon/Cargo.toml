@@ -1,0 +1,26 @@
+[package]
+name = "watermelon-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "watermelon-daemon"
+path = "src/main.rs"
+
+[dependencies]
+chrono.workspace = true
+clap.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+watermelon-application = { path = "../watermelon-application" }
+watermelon-core = { path = "../watermelon-core" }
+watermelon-domain = { path = "../watermelon-domain" }
+watermelon-engine-api = { path = "../watermelon-engine-api" }
+watermelon-engine-fake = { path = "../watermelon-engine-fake" }
+watermelon-engine-ytdlp = { path = "../watermelon-engine-ytdlp" }
+watermelon-infrastructure = { path = "../watermelon-infrastructure" }
+watermelon-ipc = { path = "../watermelon-ipc" }
+watermelon-platform = { path = "../watermelon-platform" }
+watermelon-ports = { path = "../watermelon-ports" }
+watermelon-toolchain = { path = "../watermelon-toolchain" }

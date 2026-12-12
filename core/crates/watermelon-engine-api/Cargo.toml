@@ -1,0 +1,13 @@
+[package]
+name = "watermelon-engine-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+serde.workspace = true
+tokio-util.workspace = true
+watermelon-domain = { path = "../watermelon-domain" }
+watermelon-ports = { path = "../watermelon-ports" }
