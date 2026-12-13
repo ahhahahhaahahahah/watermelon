@@ -33,6 +33,9 @@ public sealed partial class DownloadsViewModel : ViewModelBase
 
     public bool HasJobs => Jobs.Count > 0;
 
+    /// <summary>True while at least one job is transferring data.</summary>
+    public bool IsDownloading => Jobs.Any(job => job.State == "running");
+
     /// <summary>
     /// Loads the job list.
     ///
@@ -94,7 +97,7 @@ public sealed partial class DownloadsViewModel : ViewModelBase
                 Jobs.RemoveAt(index);
             }
         }
-        OnPropertyChanged(nameof(HasJobs));
+        NotifyJobsChanged();
     }
 
     [RelayCommand]
@@ -127,7 +130,7 @@ public sealed partial class DownloadsViewModel : ViewModelBase
         }
         Error = string.Empty;
         Jobs.Remove(job);
-        OnPropertyChanged(nameof(HasJobs));
+        NotifyJobsChanged();
         try
         {
             Responses.EnsureSuccess(
@@ -179,12 +182,12 @@ public sealed partial class DownloadsViewModel : ViewModelBase
         if (row is null)
         {
             Jobs.Insert(0, new JobRow(dto));
-            OnPropertyChanged(nameof(HasJobs));
         }
         else
         {
             row.Update(dto);
         }
+        NotifyJobsChanged();
     }
 
     private void ApplyProgress(JobProgressDto? progress)
@@ -204,7 +207,19 @@ public sealed partial class DownloadsViewModel : ViewModelBase
             return;
         }
         Jobs.Remove(row);
+        NotifyJobsChanged();
+    }
+
+    /// <summary>
+    /// Raises the aggregate flags the add page renders.
+    ///
+    /// A row changes its state without changing the list, so both flags are
+    /// raised on every reconciliation and every job update.
+    /// </summary>
+    private void NotifyJobsChanged()
+    {
         OnPropertyChanged(nameof(HasJobs));
+        OnPropertyChanged(nameof(IsDownloading));
     }
 
     public override void RefreshLocalization()

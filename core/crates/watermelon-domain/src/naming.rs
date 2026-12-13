@@ -24,12 +24,15 @@ pub struct NamingTemplates {
     pub gallery: String,
 }
 
+/// The default layout is flat: every artifact lands directly in the output
+/// folder. The source identifier keeps names unique, so a channel or artist
+/// never becomes a folder of its own.
 impl Default for NamingTemplates {
     fn default() -> Self {
         Self {
-            video: "{uploader|default:Unknown}/{title} [{id}]".to_string(),
-            audio: "{artist|default:Unknown Artist}/{title} [{id}]".to_string(),
-            gallery: "{uploader|default:Unknown}/{title}/{index:03} - {id}".to_string(),
+            video: "{title} [{id}]".to_string(),
+            audio: "{title} [{id}]".to_string(),
+            gallery: "{title} [{id}]".to_string(),
         }
     }
 }

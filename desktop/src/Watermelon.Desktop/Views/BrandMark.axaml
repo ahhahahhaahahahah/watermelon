@@ -2,20 +2,10 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="Watermelon.Desktop.Views.BrandMark">
 
-  <!-- The mark is one vector so it stays sharp at every size and in every
-       theme. The caller sets the size; the viewbox scales the artwork. -->
+  <!-- The mark is the Noto Emoji watermelon, so the title, the window icon and
+       the tray share one asset. The caller sets the size and the viewbox scales
+       the artwork; the source is a single 512 pixel image. -->
   <Viewbox Stretch="Uniform">
-    <Grid Width="30" Height="30">
-      <Border Width="30" Height="30" CornerRadius="15"
-              Background="{DynamicResource Brand}" ClipToBounds="True">
-        <Grid>
-          <Path Data="M6,7 C9,5 15,5 18,7 C21,9 22,14 20,18 C18,23 12,25 8,23 C4,21 2,16 4,11 C4.7,9.3 5.2,8 6,7 Z"
-                Fill="#0B3D1E" Opacity="0.25" Stretch="Uniform" Margin="4" />
-          <Path Data="M15,8 L15,18 M12,15 L15,18 L18,15"
-                Stroke="{DynamicResource OnBrand}" StrokeThickness="2.2"
-                StrokeLineCap="Round" StrokeJoin="Round" />
-        </Grid>
-      </Border>
-    </Grid>
+    <Image Source="avares://Watermelon/Assets/watermelon.png" />
   </Viewbox>
 </UserControl>

@@ -7,6 +7,25 @@
              x:Class="Watermelon.Desktop.Views.AddView"
              x:DataType="vm:AddViewModel">
 
+  <UserControl.Styles>
+    <!-- The mark turns while a download is transferring. The animation exists
+         only while the class is set, so the artwork is still when the queue is
+         idle. The rotation is linear and endless because a transfer has no
+         natural end angle. -->
+    <Style Selector="views|BrandMark.spin">
+      <Style.Animations>
+        <Animation Duration="0:0:1.2" IterationCount="Infinite">
+          <KeyFrame Cue="0%">
+            <Setter Property="RotateTransform.Angle" Value="0" />
+          </KeyFrame>
+          <KeyFrame Cue="100%">
+            <Setter Property="RotateTransform.Angle" Value="360" />
+          </KeyFrame>
+        </Animation>
+      </Style.Animations>
+    </Style>
+  </UserControl.Styles>
+
   <ScrollViewer>
     <StackPanel x:Name="ContentPanel" Margin="28,24" Spacing="18" MaxWidth="980"
                 HorizontalAlignment="Stretch">
@@ -25,7 +44,8 @@
       <!-- The identity sits above the composer instead of a page heading: the
            add page is the main screen, so the brand is the heading. -->
       <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Center">
-        <views:BrandMark Width="44" Height="44" VerticalAlignment="Center" />
+        <views:BrandMark Width="44" Height="44" VerticalAlignment="Center"
+                         Classes.spin="{Binding Downloads.IsDownloading}" />
         <TextBlock Text="Watermelon" FontSize="34" FontWeight="SemiBold"
                    VerticalAlignment="Center" />
       </StackPanel>

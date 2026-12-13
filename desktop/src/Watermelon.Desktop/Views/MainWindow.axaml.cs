@@ -11,6 +11,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        Icon = BrandMark.Icon;
         Opened += (_, _) =>
         {
             if (Windows.WindowsIntegration.IsSupported)

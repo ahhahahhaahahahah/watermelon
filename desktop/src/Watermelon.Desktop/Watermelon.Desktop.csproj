@@ -9,6 +9,7 @@
     <RootNamespace>Watermelon.Desktop</RootNamespace>
     <AssemblyName>Watermelon</AssemblyName>
     <NoWarn>$(NoWarn);CA1822</NoWarn>
+    <ApplicationIcon>Assets\watermelon.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>

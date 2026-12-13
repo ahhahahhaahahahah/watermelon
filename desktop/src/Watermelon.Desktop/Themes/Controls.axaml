@@ -64,6 +64,16 @@
     <Setter Property="Opacity" Value="0.6" />
   </Style>
 
+  <!-- A floating control sits over scrolling content, so it carries its own
+       surface instead of disappearing into the page behind it. -->
+  <Style Selector="Button.floating">
+    <Setter Property="Background" Value="{DynamicResource Surface}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Border}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="999" />
+    <Setter Property="Padding" Value="7" />
+  </Style>
+
   <!-- A chip is a toggle that reads as a choice, not as a form control. It is
        used for per-download switches inside the options card. -->
   <Style Selector="ToggleButton.chip">

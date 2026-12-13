@@ -88,11 +88,12 @@ typed channel, so the core can run headless.
 ## Desktop
 
 The add page has one composer. The brand sits above the input instead of a page
-heading, and the window has no visible header: a gear in the empty strip above
-the composer opens settings, and it disappears inside them because that page
-carries its own back arrow. Pasting a link and pressing **Download now** sends
-one request: the core probes the URL and creates a job with the best available
-quality. **Set options** starts an explicit inspection and reveals the quality
+heading, and the window has no header band: a floating gear in the top left
+corner of the add page opens settings, and it disappears inside them because
+that page carries its own back arrow. The brand mark is the watermelon emoji and
+turns while a download is transferring. Pasting a link and pressing **Download
+now** sends one request: the core probes the URL and creates a job with the best
+available quality. **Set options** starts an explicit inspection and reveals the quality
 card; the items card appears only when the source resolves to more than one
 item, such as a playlist. The composer stays centered while the page is empty
 and glides back to the middle when the last card or download disappears.
@@ -119,8 +120,10 @@ the reason instead of leaving the window covered.
 
 Closing the window hides it to the tray. Minimizing keeps the window on the
 taskbar. The window is never destroyed, so opening it from the tray always
-restores the same live window. Quitting from the tray ends the client; the core
-keeps working so a download is never interrupted by closing a window.
+restores the same live window. A second launch never creates a second window or
+tray icon: it signals the running instance and that window comes to the front.
+Quitting from the tray ends the client; the core keeps working so a download is
+never interrupted by closing a window.
 
 ## Settings
 
@@ -130,8 +133,9 @@ values. Theme, language, proxy, cookies and quick download defaults are separate
 blocks: changing the theme never rewrites the cookie selection.
 
 - **Output folder** is a single folder chosen with the system picker. Every new
-  job writes there. Earlier folders stay recorded so artifacts of previous
-  downloads remain addressable.
+  job writes there, directly in the folder: the file name is the title and the
+  source identifier, without a folder per channel or artist. Earlier folders
+  stay recorded so artifacts of previous downloads remain addressable.
 - **Proxy** and **Cookies** are switches. While a switch is off, only its header
   and the switch are visible. Turning it off keeps the endpoint, the bypass
   list, the stored password and the selected cookie jar, so turning it on again

@@ -3,8 +3,9 @@
 use chrono::Utc;
 use tokio_util::sync::CancellationToken;
 use watermelon_domain::{
-    check_version, AppSettings, Capability, CookieMode, JobState, OutputRoot, OutputRootId,
-    Profile, Quality, QuickDownloadSettings, TaskState, ToolchainRecord, VersionCompatibility,
+    check_version, AppSettings, Capability, CookieMode, JobState, NamingTemplates, OutputRoot,
+    OutputRootId, Profile, Quality, QuickDownloadSettings, TaskState, ToolchainRecord,
+    VersionCompatibility,
 };
 use watermelon_ports::{CoreEvent, CoreWarning, LogEntry, LogLevel};
 use watermelon_toolchain::{normalize_package, InstallProgress, ProgressSink, ToolchainManifest};
@@ -26,6 +27,8 @@ const READY_MARKER_VERSION: &str = "2";
 /// addressable after the user selects another folder. Stored references are
 /// repaired first: settings outlive the records they point at, and a start must
 /// never leave the page showing a cookie jar or a height the core cannot apply.
+/// A stored profile that still groups files by uploader is moved to the flat
+/// naming preset, so new downloads land directly in the output folder.
 pub async fn ensure_defaults(context: &CoreContext) -> Result<(), String> {
     let mut settings = context
         .reload_settings()
@@ -40,7 +43,7 @@ pub async fn ensure_defaults(context: &CoreContext) -> Result<(), String> {
         let _ = context.reload_settings().await;
     }
 
-    let profiles = context
+    let mut profiles = context
         .profiles
         .list()
         .await
@@ -53,7 +56,9 @@ pub async fn ensure_defaults(context: &CoreContext) -> Result<(), String> {
             .upsert(&profile)
             .await
             .map_err(|error| error.to_string())?;
+        profiles.push(profile);
     }
+    repair_naming(context, &profiles).await?;
 
     let roots = context
         .output_roots
@@ -141,6 +146,43 @@ async fn repair_settings(
         repaired = true;
     }
     Ok(repaired)
+}
+
+/// Naming templates that grouped every download by uploader or artist.
+///
+/// The application writes every download directly into the output folder, so a
+/// stored profile that still carries this exact set is moved to the flat preset
+/// at start. A profile with any edited template is a user choice and stays as
+/// it is.
+const GROUPED_NAMING: [&str; 3] = [
+    "{uploader|default:Unknown}/{title} [{id}]",
+    "{artist|default:Unknown Artist}/{title} [{id}]",
+    "{uploader|default:Unknown}/{title}/{index:03} - {id}",
+];
+
+/// Moves a stored profile that still carries the grouped preset to the flat one.
+async fn repair_naming(context: &CoreContext, profiles: &[Profile]) -> Result<(), String> {
+    let flat = NamingTemplates::default();
+    for profile in profiles {
+        if profile.naming.video != GROUPED_NAMING[0]
+            || profile.naming.audio != GROUPED_NAMING[1]
+            || profile.naming.gallery != GROUPED_NAMING[2]
+        {
+            continue;
+        }
+        let mut updated = profile.clone();
+        updated.naming = flat.clone();
+        context
+            .profiles
+            .upsert(&updated)
+            .await
+            .map_err(|error| error.to_string())?;
+        context.logger.log(
+            LogEntry::new(LogLevel::Info, "settings", "naming preset is flat")
+                .field("profile_id", updated.id.to_string()),
+        );
+    }
+    Ok(())
 }
 
 /// Checks whether the engine version in a toolchain set is inside the range the

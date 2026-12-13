@@ -2,26 +2,27 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
-using Avalonia.Platform;
 using Watermelon.Desktop.Localization;
 using Watermelon.Desktop.Services;
 using Watermelon.Desktop.ViewModels;
 using Watermelon.Desktop.Views;
+using Watermelon.Desktop.Windows;
 
 namespace Watermelon.Desktop;
 
 /// <summary>
-/// Application lifetime and tray ownership.
+/// Application lifetime, tray ownership and single-instance activation.
 ///
 /// Closing the window hides it and the same instance is shown again from the
-/// tray; minimizing keeps the window on the taskbar. Only an explicit quit or
-/// an installer restart ends the process.
+/// tray or from a later launch; minimizing keeps the window on the taskbar.
+/// Only an explicit quit or an installer restart ends the process.
 /// </summary>
 public partial class App : Application, IDisposable
 {
     private MainWindowViewModel? _main;
     private TrayIcon? _tray;
     private MainWindow? _window;
+    private SingleInstance? _instance;
     private bool _quitting;
 
     public override void Initialize()
@@ -33,6 +34,13 @@ public partial class App : Application, IDisposable
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
+            // The activation event is how a later launch reaches this window,
+            // so the subscription lives for the whole application lifetime.
+            _instance = SingleInstance.Current;
+            if (_instance is not null)
+            {
+                _instance.ActivationRequested += OnActivationRequested;
+            }
             var host = new CoreHostService();
             _main = new MainWindowViewModel(host);
             var window = new MainWindow { DataContext = _main };
@@ -66,10 +74,9 @@ public partial class App : Application, IDisposable
             quit.Header = Localizer.Instance["tray.quit"];
         };
 
-        var icon = new WindowIcon(AssetLoader.Open(new Uri("avares://Watermelon/Assets/watermelon.ico")));
         _tray = new TrayIcon
         {
-            Icon = icon,
+            Icon = BrandMark.Icon,
             ToolTipText = "Watermelon",
             Menu = menu,
             IsVisible = true,
@@ -88,7 +95,23 @@ public partial class App : Application, IDisposable
         _window?.Hide();
     }
 
+    /// <summary>
+    /// Brings the existing window to the front.
+    ///
+    /// The activation event arrives on the listener thread of the instance
+    /// guard, so the window is touched only after the dispatcher takes over.
+    /// </summary>
+    private void OnActivationRequested()
+    {
+        Avalonia.Threading.Dispatcher.UIThread.Post(ShowWindow);
+    }
+
     private void OnTrayOpen(object? sender, EventArgs e)
+    {
+        ShowWindow();
+    }
+
+    private void ShowWindow()
     {
         if (_window is null)
         {
@@ -120,6 +143,11 @@ public partial class App : Application, IDisposable
 
     public void Dispose()
     {
+        if (_instance is not null)
+        {
+            _instance.ActivationRequested -= OnActivationRequested;
+            _instance = null;
+        }
         if (_main is not null)
         {
             _main.ShutdownRequested -= OnShutdownRequested;
