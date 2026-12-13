@@ -112,9 +112,11 @@ public sealed partial class DownloadsViewModel : ViewModelBase
     /// <summary>
     /// Removes a job.
     ///
-    /// The row disappears immediately; the core cancels any runner, deletes the
-    /// stored job and discards its staging. A failure reloads the list so the UI
-    /// never keeps a row the core still owns.
+    /// An active job is cancelled: the core stops its runner, discards staging
+    /// and answers once the partial files are gone. A finished job only loses
+    /// its row; the downloaded file and its library record stay. The row
+    /// disappears immediately and a failure reloads the list so the UI never
+    /// keeps a row the core still owns.
     /// </summary>
     [RelayCommand]
     private async Task RemoveAsync(JobRow? job)

@@ -14,6 +14,11 @@ public static class Requests
         SystemSnapshot = new SystemSnapshotRequest(),
     };
 
+    public static Request SystemInfo() => new()
+    {
+        SystemInfo = new SystemInfoRequest(),
+    };
+
     public static Request Probe(string url, DownloadOptionsDto options) => new()
     {
         ProbeRun = new ProbeRunRequest { Url = url, Options = options },

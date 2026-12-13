@@ -90,7 +90,7 @@
       <Border Classes="card" IsVisible="{Binding ShowQuality}">
         <StackPanel Spacing="12">
           <TextBlock Text="{Binding OptionsTitle}" Classes="h2" />
-          <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="12">
+          <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="12">
             <!-- One selector is visible at a time, so the card keeps a single
                  choice in a single place instead of growing a second control. -->
             <ComboBox Grid.Column="0" Width="160"
@@ -103,7 +103,12 @@
                       IsVisible="{Binding AudioOnly}" />
             <CheckBox Grid.Column="1" Content="{loc:Loc add.audio}"
                       IsChecked="{Binding AudioOnly}" />
-            <Button Grid.Column="3" Classes="primary"
+            <!-- A per-download switch: this card can strip sponsor segments
+                 without changing the stored quick download defaults. -->
+            <ToggleButton Grid.Column="2" Classes="chip" VerticalAlignment="Center"
+                          Content="{loc:Loc add.no_ads}"
+                          IsChecked="{Binding RemoveAds}" />
+            <Button Grid.Column="4" Classes="primary"
                     Command="{Binding CreateCommand}"
                     IsEnabled="{Binding CanCreate}">
               <TextBlock Text="{loc:Loc add.download}" />

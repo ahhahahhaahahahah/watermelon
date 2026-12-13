@@ -14,9 +14,13 @@ pub const PROGRESS_PREFIX: &str = "WM_PROGRESS|";
 
 /// Builds the yt-dlp format expression.
 ///
-/// A concrete height is a ceiling, not an exact match: every item of a
-/// selection is guaranteed to offer the requested height, but a fallback keeps
-/// a single item that only has a lower stream downloadable instead of failing.
+/// A concrete height is a ceiling by default: every item of a selection is
+/// guaranteed to offer the requested height, but a fallback keeps a single item
+/// that only has a lower stream downloadable instead of failing.
+///
+/// A fixed height is an exact request with a fallback to the best available
+/// stream, which is what a quick download means by "this height, or the best
+/// the source offers".
 fn format_selector(options: &DownloadOptions) -> String {
     if let Some(format_id) = &options.format_id {
         return format_id.clone();
@@ -25,6 +29,9 @@ fn format_selector(options: &DownloadOptions) -> String {
         return "bestaudio/b".to_string();
     }
     match options.quality.max_height() {
+        Some(height) if options.fixed_height => {
+            format!("bv*[height={height}]+ba/b[height={height}]/bv*+ba/b")
+        }
         Some(height) => format!("bv*[height<={height}]+ba/b[height<={height}]/b"),
         None => "bv*+ba/b".to_string(),
     }
@@ -194,8 +201,11 @@ pub fn download_args(context: &EngineContext, request: &DownloadRequest) -> Vec<
             args.push("default".to_string());
         }
         SponsorBlockMode::Remove => {
+            // Only paid promotion is cut. Intros, outros and self promotion
+            // change the structure of the media, so a download never removes
+            // them unless the user asks for that category explicitly.
             args.push("--sponsorblock-remove".to_string());
-            args.push("default".to_string());
+            args.push("sponsor".to_string());
         }
     }
 

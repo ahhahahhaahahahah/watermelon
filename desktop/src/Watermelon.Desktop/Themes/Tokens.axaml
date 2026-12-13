@@ -36,8 +36,6 @@
       <SolidColorBrush x:Key="WarningBrush" Color="#D97706" />
       <SolidColorBrush x:Key="InfoBrush" Color="#2563EB" />
       <SolidColorBrush x:Key="Overlay" Color="#66000000" />
-      <SolidColorBrush x:Key="NavHover" Color="#F0FDF4" />
-      <SolidColorBrush x:Key="NavActive" Color="#DCFCE7" />
     </ResourceDictionary>
     <ResourceDictionary x:Key="Dark">
       <SolidColorBrush x:Key="AppBackground" Color="#0B0F0C" />
@@ -56,8 +54,6 @@
       <SolidColorBrush x:Key="WarningBrush" Color="#FBBF24" />
       <SolidColorBrush x:Key="InfoBrush" Color="#60A5FA" />
       <SolidColorBrush x:Key="Overlay" Color="#99000000" />
-      <SolidColorBrush x:Key="NavHover" Color="#181E19" />
-      <SolidColorBrush x:Key="NavActive" Color="#1C2A20" />
     </ResourceDictionary>
   </ResourceDictionary.ThemeDictionaries>
 

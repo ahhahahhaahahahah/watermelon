@@ -2,7 +2,6 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:Watermelon.Desktop.ViewModels"
         xmlns:views="using:Watermelon.Desktop.Views"
-        xmlns:conv="using:Watermelon.Desktop.Converters"
         xmlns:loc="using:Watermelon.Desktop.Localization"
         x:Class="Watermelon.Desktop.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
@@ -12,20 +11,17 @@
         Background="{DynamicResource AppBackground}"
         WindowStartupLocation="CenterScreen">
 
-  <Window.Resources>
-    <conv:EqualsConverter x:Key="Equals" />
-  </Window.Resources>
+  <Grid RowDefinitions="Auto,Auto,*">
 
-  <Grid ColumnDefinitions="228,*">
-
-    <!-- Sidebar -->
-    <Border Grid.Column="0"
+    <!-- The header carries the identity and the only navigation control: the
+         add page is the main screen, and the gear opens settings over it. -->
+    <Border Grid.Row="0"
             Background="{DynamicResource Surface}"
             BorderBrush="{DynamicResource Border}"
-            BorderThickness="0,0,1,0">
-      <Grid RowDefinitions="Auto,*">
-
-        <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="18,20,18,18" Spacing="10">
+            BorderThickness="0,0,0,1"
+            Padding="20,12">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10">
           <Border Width="30" Height="30" CornerRadius="15" Background="{DynamicResource Brand}" ClipToBounds="True">
             <Grid>
               <Path Data="M6,7 C9,5 15,5 18,7 C21,9 22,14 20,18 C18,23 12,25 8,23 C4,21 2,16 4,11 C4.7,9.3 5.2,8 6,7 Z"
@@ -38,48 +34,77 @@
           <TextBlock Text="Watermelon" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center" />
         </StackPanel>
 
-        <StackPanel Grid.Row="1" Margin="10,0" Spacing="2">
-          <Button Classes="nav" Classes.active="{Binding CurrentKey, Converter={StaticResource Equals}, ConverterParameter=add}"
-                  Command="{Binding NavigateCommand}" CommandParameter="add">
-            <TextBlock Text="{loc:Loc nav.add}" />
-          </Button>
-          <Button Classes="nav" Classes.active="{Binding CurrentKey, Converter={StaticResource Equals}, ConverterParameter=settings}"
-                  Command="{Binding NavigateCommand}" CommandParameter="settings">
-            <TextBlock Text="{loc:Loc nav.settings}" />
-          </Button>
-        </StackPanel>
-
+        <Button Grid.Column="2" Classes="icon" VerticalAlignment="Center"
+                Command="{Binding ToggleSettingsCommand}"
+                ToolTip.Tip="{Binding SettingsToggleTip}">
+          <Panel Width="18" Height="18">
+            <Path IsVisible="{Binding !IsSettingsOpen}"
+                  Width="18" Height="18" Stretch="Uniform"
+                  Fill="{DynamicResource TextSecondary}"
+                  Data="M19.43,12.98 C19.47,12.66 19.5,12.33 19.5,12 C19.5,11.67 19.47,11.34 19.43,11.02 L21.54,9.37 C21.73,9.22 21.78,8.95 21.66,8.73 L19.66,5.27 C19.54,5.05 19.27,4.97 19.05,5.05 L16.56,6.05 C16.04,5.65 15.48,5.32 14.87,5.07 L14.49,2.42 C14.46,2.18 14.25,2 14,2 L10,2 C9.75,2 9.54,2.18 9.51,2.42 L9.13,5.07 C8.52,5.32 7.96,5.66 7.44,6.05 L4.95,5.05 C4.72,4.96 4.46,5.05 4.34,5.27 L2.34,8.73 C2.21,8.95 2.27,9.22 2.46,9.37 L4.57,11.02 C4.53,11.34 4.5,11.67 4.5,12 C4.5,12.33 4.53,12.66 4.57,12.98 L2.46,14.63 C2.27,14.78 2.21,15.05 2.34,15.27 L4.34,18.73 C4.46,18.95 4.73,19.03 4.95,18.95 L7.44,17.95 C7.96,18.35 8.52,18.68 9.13,18.93 L9.51,21.58 C9.54,21.82 9.75,22 10,22 L14,22 C14.25,22 14.46,21.82 14.49,21.58 L14.87,18.93 C15.48,18.68 16.04,18.34 16.56,17.95 L19.05,18.95 C19.28,19.04 19.54,18.95 19.66,18.73 L21.66,15.27 C21.78,15.05 21.73,14.78 21.54,14.63 Z M12,15.5 C10.07,15.5 8.5,13.93 8.5,12 C8.5,10.07 10.07,8.5 12,8.5 C13.93,8.5 15.5,10.07 15.5,12 C15.5,13.93 13.93,15.5 12,15.5 Z" />
+            <Path IsVisible="{Binding IsSettingsOpen}"
+                  Width="18" Height="18" Stretch="Uniform"
+                  Stroke="{DynamicResource TextSecondary}" StrokeThickness="2"
+                  StrokeLineCap="Round" StrokeJoin="Round"
+                  Data="M15,4 L7,12 L15,20" />
+          </Panel>
+        </Button>
       </Grid>
     </Border>
 
-    <!-- Content -->
-    <Grid Grid.Column="1" RowDefinitions="Auto,*">
+    <!-- A banner is transient feedback: a warning from the core or a lost
+         connection. The text can be copied before the banner is dismissed. -->
+    <Border Grid.Row="1" IsVisible="{Binding HasBanner}"
+            Background="{DynamicResource SurfaceAlt}"
+            BorderBrush="{DynamicResource WarningBrush}"
+            BorderThickness="0,0,0,1"
+            Padding="16,8">
+      <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+        <TextBlock Grid.Column="0" Text="{Binding Banner}" VerticalAlignment="Center"
+                   TextWrapping="Wrap" />
+        <Button Grid.Column="1" Classes="icon" VerticalAlignment="Center"
+                Click="OnCopyBanner" ToolTip.Tip="{loc:Loc common.copy}">
+          <Path Data="M7,3 H14 V11 H7 Z M3,6 H10 V16 H3 Z"
+                Stroke="{DynamicResource TextSecondary}" StrokeThickness="1.6"
+                StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" />
+        </Button>
+        <Button Grid.Column="2" Classes="icon" VerticalAlignment="Center"
+                Command="{Binding DismissBannerCommand}" ToolTip.Tip="{loc:Loc common.close}">
+          <Path Data="M3,3 L11,11 M11,3 L3,11"
+                Stroke="{DynamicResource TextSecondary}" StrokeThickness="1.8"
+                StrokeLineCap="Round" />
+        </Button>
+      </Grid>
+    </Border>
 
-      <Border Grid.Row="0" IsVisible="{Binding HasBanner}"
-              Background="{DynamicResource SurfaceAlt}"
-              BorderBrush="{DynamicResource WarningBrush}"
-              BorderThickness="0,0,0,1"
-              Padding="16,10">
-        <Grid ColumnDefinitions="*,Auto">
-          <TextBlock Grid.Column="0" Text="{Binding Banner}" VerticalAlignment="Center" />
-          <Button Grid.Column="1" Classes="ghost" Command="{Binding DismissBannerCommand}">
-            <TextBlock Text="{loc:Loc common.close}" Classes="caption" />
-          </Button>
-        </Grid>
-      </Border>
-
-      <ContentControl Grid.Row="1" Content="{Binding CurrentPage}">
-        <ContentControl.DataTemplates>
-          <DataTemplate DataType="vm:AddViewModel">
-            <views:AddView />
-          </DataTemplate>
-          <DataTemplate DataType="vm:SettingsViewModel">
-            <views:SettingsView />
-          </DataTemplate>
-        </ContentControl.DataTemplates>
-      </ContentControl>
-
+    <!-- Both pages stay alive: opening settings never rebuilds the download
+         list, so a running transfer keeps animating behind the page. The
+         visibility lives on a wrapper, because each view overrides the data
+         context with its own page view model. -->
+    <Grid Grid.Row="2">
+      <Grid IsVisible="{Binding !IsSettingsOpen}">
+        <views:AddView DataContext="{Binding Add}" />
+      </Grid>
+      <Grid IsVisible="{Binding IsSettingsOpen}">
+        <views:SettingsView DataContext="{Binding Settings}" />
+      </Grid>
     </Grid>
+
+    <!-- Only an application update covers the window: a toolchain install keeps
+         running in the background and must not hide the page. -->
+    <Border Grid.RowSpan="3" IsVisible="{Binding IsUpdatingApplication}"
+            Background="{DynamicResource Overlay}">
+      <Border Classes="card" Width="420" Padding="24"
+              HorizontalAlignment="Center" VerticalAlignment="Center">
+        <StackPanel Spacing="16">
+          <TextBlock Text="{loc:Loc update.applying}" Classes="h2"
+                     HorizontalAlignment="Center" />
+          <ProgressBar Minimum="0" Maximum="100"
+                       Value="{Binding UpdateProgress}"
+                       IsIndeterminate="{Binding IsUpdateProgressIndeterminate}" />
+        </StackPanel>
+      </Border>
+    </Border>
 
   </Grid>
 </Window>

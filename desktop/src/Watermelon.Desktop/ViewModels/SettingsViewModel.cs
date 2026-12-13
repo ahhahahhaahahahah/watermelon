@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Watermelon.CoreClient;
@@ -104,6 +105,18 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     private bool _isCheckingUpdates;
 
     [ObservableProperty]
+    private bool _quickFixedQuality;
+
+    [ObservableProperty]
+    private SettingOption? _selectedQuickHeight;
+
+    [ObservableProperty]
+    private bool _quickRemoveAds;
+
+    [ObservableProperty]
+    private string _installedVersion = string.Empty;
+
+    [ObservableProperty]
     private string _error = string.Empty;
 
     public SettingsViewModel(CoreHostService host, ThemeService theme)
@@ -131,6 +144,9 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     public ObservableCollection<SettingOption> Themes { get; }
 
     public ObservableCollection<SettingOption> Languages { get; }
+
+    /// <summary>Video heights a quick download can be pinned to.</summary>
+    public ObservableCollection<SettingOption> QuickHeights { get; } = new();
 
     public string[] ProxySchemes { get; } = { "http", "https", "socks5", "socks5h" };
 
@@ -160,12 +176,85 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
             Impersonate = network.Impersonate;
             ProxyPassword = string.Empty;
             ClearProxyPassword = false;
+            QuickFixedQuality = settings.QuickDownloadFixedQuality;
+            QuickRemoveAds = settings.QuickDownloadRemoveAds;
+            if (settings.QuickDownloadHeight > 0)
+            {
+                SelectQuickHeight(settings.QuickDownloadHeight);
+            }
         }
         finally
         {
             _applying = false;
         }
         ApplyLanguage(SelectedLanguage?.Value ?? "system");
+    }
+
+    /// <summary>
+    /// Publishes the video heights the core accepts.
+    ///
+    /// The catalog owns the list, so a change in the supported presets reaches
+    /// the page without a client change. The current selection survives a
+    /// rebuild, and a stored height that is not in the catalog is kept.
+    /// </summary>
+    public void ApplyOptionsCatalog(DownloadOptionsCatalogDto? catalog)
+    {
+        if (catalog is null || catalog.VideoHeights.Count == 0)
+        {
+            return;
+        }
+        var values = catalog.VideoHeights
+            .Where(height => height > 0)
+            .Select(height => new SettingOption(
+                height.ToString(CultureInfo.InvariantCulture),
+                $"{height}p"))
+            .ToList();
+        if (values
+            .Select(option => option.Value)
+            .SequenceEqual(QuickHeights.Select(option => option.Value)))
+        {
+            return;
+        }
+        var current = SelectedQuickHeight?.Value;
+        _applying = true;
+        try
+        {
+            QuickHeights.Clear();
+            foreach (var option in values)
+            {
+                QuickHeights.Add(option);
+            }
+            SelectedQuickHeight = QuickHeights.FirstOrDefault(option => option.Value == current)
+                ?? QuickHeights.FirstOrDefault();
+        }
+        finally
+        {
+            _applying = false;
+        }
+    }
+
+    /// <summary>Records the running application version shown in the update block.</summary>
+    public void ApplySystemInfo(SystemInfoDto info)
+    {
+        InstalledVersion = info.CoreVersion;
+        RenderUpdate();
+    }
+
+    public async Task LoadSystemInfoAsync()
+    {
+        try
+        {
+            var response = Responses.EnsureSuccess(
+                await _host.CallAsync(Requests.SystemInfo(), CancellationToken.None));
+            if (response.KindCase == Response.KindOneofCase.SystemInfo)
+            {
+                ApplySystemInfo(response.SystemInfo);
+            }
+        }
+        catch (Exception error)
+        {
+            Error = error.Message;
+        }
     }
 
     public override void RefreshLocalization()
@@ -198,6 +287,23 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
             }
         }
         return options[0];
+    }
+
+    /// <summary>
+    /// Selects a height in the quick download list, adding it when the catalog
+    /// does not offer it. A stored value must survive a catalog that arrives
+    /// after the settings snapshot.
+    /// </summary>
+    private void SelectQuickHeight(uint height)
+    {
+        var value = height.ToString(CultureInfo.InvariantCulture);
+        var option = QuickHeights.FirstOrDefault(item => item.Value == value);
+        if (option is null)
+        {
+            option = new SettingOption(value, $"{value}p");
+            QuickHeights.Add(option);
+        }
+        SelectedQuickHeight = option;
     }
 
     partial void OnAutostartChanged(bool value)
@@ -235,6 +341,35 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
             return;
         }
         _ = PersistAsync(new SettingsPatch { Language = value.Value });
+    }
+
+    partial void OnQuickFixedQualityChanged(bool value)
+    {
+        if (_applying)
+        {
+            return;
+        }
+        _ = PersistAsync(new SettingsPatch { QuickDownloadFixedQuality = value });
+    }
+
+    partial void OnQuickRemoveAdsChanged(bool value)
+    {
+        if (_applying)
+        {
+            return;
+        }
+        _ = PersistAsync(new SettingsPatch { QuickDownloadRemoveAds = value });
+    }
+
+    partial void OnSelectedQuickHeightChanged(SettingOption? value)
+    {
+        if (_applying
+            || value is null
+            || !uint.TryParse(value.Value, out var height))
+        {
+            return;
+        }
+        _ = PersistAsync(new SettingsPatch { QuickDownloadHeight = height });
     }
 
     partial void OnProxyEnabledChanged(bool value) => PersistNetwork();
@@ -684,25 +819,37 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         RenderUpdate();
     }
 
+    /// <summary>
+    /// Renders the update block.
+    ///
+    /// The installed version is always the first line, so the block answers
+    /// "what is running" even before a release check happens. A healthy
+    /// toolchain is silent: only a missing, outdated or broken one is reported.
+    /// </summary>
     private void RenderUpdate()
     {
         var status = _lastUpdate;
+        IsCheckingUpdates = status is not null && status.State is "checking"
+            or "downloading_application" or "installing_toolchain" or "restarting";
+
+        var parts = new List<string>();
+        if (!string.IsNullOrEmpty(InstalledVersion))
+        {
+            parts.Add(Localizer.Instance.Format("settings.update_installed", InstalledVersion));
+        }
         if (status is null)
         {
-            UpdateStatus = string.Empty;
-            IsCheckingUpdates = false;
+            UpdateStatus = string.Join("\n", parts);
             return;
         }
 
-        IsCheckingUpdates = status.State is "checking" or "downloading_application"
-            or "installing_toolchain" or "restarting";
-
-        var parts = new List<string>();
+        var reportedError = false;
         if (status.Application is { } application)
         {
             if (!string.IsNullOrEmpty(application.Error))
             {
                 parts.Add(Localizer.Instance.Format("settings.update_app_error", application.Error));
+                reportedError = true;
             }
             else if (application.UpdateAvailable)
             {
@@ -711,18 +858,13 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
                     application.CurrentVersion,
                     application.AvailableVersion));
             }
-            else if (!string.IsNullOrEmpty(application.CurrentVersion))
-            {
-                parts.Add(Localizer.Instance.Format(
-                    "settings.update_app_current",
-                    application.CurrentVersion));
-            }
         }
         if (status.Toolchain is { } toolchain)
         {
             if (!string.IsNullOrEmpty(toolchain.Error))
             {
                 parts.Add(Localizer.Instance.Format("settings.update_tools_error", toolchain.Error));
+                reportedError = true;
             }
             else if (!toolchain.Installed)
             {
@@ -734,12 +876,8 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
                     "settings.update_tools_available",
                     string.Join(", ", toolchain.ChangedComponents)));
             }
-            else
-            {
-                parts.Add(Localizer.Instance["settings.update_tools_current"]);
-            }
         }
-        if (!string.IsNullOrEmpty(status.Error))
+        if (!reportedError && !string.IsNullOrEmpty(status.Error))
         {
             parts.Add(status.Error);
         }

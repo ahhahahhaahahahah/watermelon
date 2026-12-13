@@ -76,6 +76,9 @@ enum Command {
         /// Audio format used when quality is `audio`.
         #[arg(long, default_value = "mp3")]
         audio_format: String,
+        /// Removes paid promotion segments with SponsorBlock.
+        #[arg(long)]
+        no_ads: bool,
     },
     /// Downloads a URL with the default quality through the core.
     Download {
@@ -106,6 +109,15 @@ enum Command {
         language: Option<String>,
         #[arg(long)]
         autostart: Option<bool>,
+        /// Pins quick downloads to a fixed height.
+        #[arg(long)]
+        quick_fixed: Option<bool>,
+        /// Height used when quick downloads are pinned.
+        #[arg(long)]
+        quick_height: Option<u32>,
+        /// Removes paid promotion from quick downloads.
+        #[arg(long)]
+        quick_no_ads: Option<bool>,
     },
     /// Prints the current update status.
     UpdateCheck,
@@ -274,6 +286,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
             url,
             quality,
             audio_format,
+            no_ads,
         } => {
             let Some(quality) = Quality::parse(&quality) else {
                 return Err(format!("unknown quality `{quality}`"));
@@ -289,7 +302,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
                             probe_id,
                             profile_id: String::new(),
                             title: String::new(),
-                            options: Some(download_options(quality, &audio_format)),
+                            options: Some(download_options(quality, &audio_format, no_ads)),
                             selection: Vec::new(),
                         },
                     )),
@@ -361,11 +374,17 @@ async fn run(arguments: Arguments) -> Result<(), String> {
             theme,
             language,
             autostart,
+            quick_fixed,
+            quick_height,
+            quick_no_ads,
         } => {
             let patch = watermelon_ipc::proto::SettingsPatch {
                 autostart,
                 theme,
                 language,
+                quick_download_fixed_quality: quick_fixed,
+                quick_download_height: quick_height,
+                quick_download_remove_ads: quick_no_ads,
                 ..Default::default()
             };
             render(
@@ -672,10 +691,11 @@ async fn start_probe(
 ///
 /// They mirror the desktop defaults so a CLI job and a UI job with the same
 /// quality behave identically. The audio format only matters for an audio job.
-fn download_options(quality: Quality, audio_format: &str) -> DownloadOptionsDto {
+fn download_options(quality: Quality, audio_format: &str, no_ads: bool) -> DownloadOptionsDto {
     DownloadOptionsDto {
         quality: quality.as_str(),
         audio_format: audio_format.to_string(),
+        sponsorblock: if no_ads { "remove" } else { "disabled" }.to_string(),
         embed_metadata: true,
         retries: 3,
         concurrent_fragments: 1,
@@ -866,8 +886,13 @@ fn render(response: Response) -> Result<(), String> {
                     .as_ref()
                     .map(|options| options.audio_format.clone())
                     .unwrap_or_default();
+                let ads = job
+                    .options
+                    .as_ref()
+                    .map(|options| options.sponsorblock.clone())
+                    .unwrap_or_default();
                 println!(
-                    "{}  {:24}  {}/{}  {}B/s  eta {}  {}/{}  {}",
+                    "{}  {:24}  {}/{}  {}B/s  eta {}  {}/{}  ads {}  {}",
                     job.id,
                     job.state,
                     job.completed_tasks,
@@ -876,6 +901,7 @@ fn render(response: Response) -> Result<(), String> {
                     eta,
                     quality,
                     audio,
+                    ads,
                     job.title
                 );
             }
@@ -885,6 +911,13 @@ fn render(response: Response) -> Result<(), String> {
             if let Some(catalog) = &snapshot.options_catalog {
                 println!("audio formats {}", catalog.audio_formats.join(","));
                 println!("default audio {}", catalog.default_audio_format);
+                let heights = catalog
+                    .video_heights
+                    .iter()
+                    .map(|height| format!("{height}p"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                println!("video heights {heights}");
             }
             println!("jobs {}", snapshot.jobs.len());
             Ok(())
@@ -911,6 +944,15 @@ fn render(response: Response) -> Result<(), String> {
             println!("theme                {}", settings.theme);
             println!("language             {}", settings.language);
             println!("autostart            {}", settings.autostart);
+            println!(
+                "quick_fixed          {}",
+                settings.quick_download_fixed_quality
+            );
+            println!("quick_height         {}", settings.quick_download_height);
+            println!(
+                "quick_no_ads         {}",
+                settings.quick_download_remove_ads
+            );
             if let Some(network) = &settings.network {
                 println!("cookie_mode          {}", network.cookie_mode);
                 println!("cookie_jar_id        {}", network.cookie_jar_id);

@@ -173,6 +173,10 @@ message SettingsPatch {
   optional string language = 7;
   /// Full network configuration. Present when any network field changed.
   NetworkSettingsDto network = 8;
+  /// Quick download defaults. Each field is present only when it changed.
+  optional uint32 quick_download_height = 9;
+  optional bool quick_download_fixed_quality = 10;
+  optional bool quick_download_remove_ads = 11;
 }
 
 message SettingsPatchRequest {
@@ -439,6 +443,8 @@ message LibraryListDto {
 message DownloadOptionsCatalogDto {
   repeated string audio_formats = 1;
   string default_audio_format = 2;
+  /// Heights a quick download preset can use, highest first.
+  repeated uint32 video_heights = 3;
 }
 
 message DownloadOptionsDto {
@@ -485,6 +491,10 @@ message SettingsDto {
   string theme = 8;
   string language = 9;
   NetworkSettingsDto network = 16;
+  /// Height a quick download is pinned to when the fixed quality is enabled.
+  uint32 quick_download_height = 18;
+  bool quick_download_fixed_quality = 19;
+  bool quick_download_remove_ads = 20;
 }
 
 message NetworkProxyDto {

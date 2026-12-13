@@ -5,7 +5,7 @@ using Avalonia.Markup.Xaml.MarkupExtensions;
 namespace Watermelon.Desktop.Localization;
 
 /// <summary>
-/// XAML markup extension for localized text: <c>{loc:Loc nav.add}</c>.
+/// XAML markup extension for localized text: <c>{loc:Loc add.title}</c>.
 ///
 /// It binds to the localizer indexer, so the text updates when the language
 /// changes without rebuilding the view.

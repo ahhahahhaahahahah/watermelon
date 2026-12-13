@@ -63,8 +63,7 @@
                   <Button Classes="icon"
                           Command="{Binding $parent[ItemsControl].((vm:DownloadsViewModel)DataContext).RemoveCommand}"
                           CommandParameter="{Binding}"
-                          IsVisible="{Binding CanRemove}"
-                          ToolTip.Tip="{loc:Loc downloads.remove}">
+                          ToolTip.Tip="{Binding RemoveTip}">
                     <Path Data="M3,3 L11,11 M11,3 L3,11"
                           Stroke="{DynamicResource TextSecondary}" StrokeThickness="1.8"
                           StrokeLineCap="Round" />

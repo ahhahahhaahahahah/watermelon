@@ -15,17 +15,17 @@ use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio_util::sync::CancellationToken;
 use watermelon_application::{build_job, BuildJobParams};
 use watermelon_domain::{
-    render_path, CookieBrowser, CookieJarId, DownloadOptions, Job, JobId, JobSource, JobState,
-    LibraryEntryId, OutputRoot, OutputRootId, ProbeId, Profile, ProfileId, SafeRelativePath,
-    TemplateContext,
+    render_path, AppSettings, CookieBrowser, CookieJarId, DownloadOptions, Job, JobId, JobSource,
+    JobState, LibraryEntryId, OutputRoot, OutputRootId, ProbeId, Profile, ProfileId, Quality,
+    SafeRelativePath, SponsorBlockMode, TemplateContext,
 };
 use watermelon_ipc::proto::request;
 use watermelon_ipc::proto::{
     probe_run_request, response, CookieJarListDto, CookiesCollectRequest, CookiesImportRequest,
-    DownloadOptionsDto, EmptyResponse, ErrorDto, JobDto, JobListDto, LibraryEntryDto,
-    LibraryListDto, LogsDto, NamingPreviewDto, NetworkTestRequest, OutputRootDto, ProbeStartedDto,
-    ProfileListDto, QuickDownloadRequest, QuickDownloadStartedDto, Request, Response, SnapshotDto,
-    SystemInfoDto, TaskDto, TaskListDto, ToolchainListDto,
+    EmptyResponse, ErrorDto, JobDto, JobListDto, LibraryEntryDto, LibraryListDto, LogsDto,
+    NamingPreviewDto, NetworkTestRequest, OutputRootDto, ProbeStartedDto, ProfileListDto,
+    QuickDownloadRequest, QuickDownloadStartedDto, Request, Response, SnapshotDto, SystemInfoDto,
+    TaskDto, TaskListDto, ToolchainListDto,
 };
 use watermelon_ipc::{CoreEventBus, RequestHandler};
 use watermelon_ports::{CoreEvent, CoreWarning, LogEntry, LogLevel};
@@ -666,7 +666,7 @@ impl ApiService {
             &self.scheduler,
             session,
             &payload.profile_id,
-            payload.options.as_ref(),
+            payload.options.as_ref().map(mapping::options_from_dto),
             &payload.title,
             &payload.selection,
         )
@@ -1314,10 +1314,11 @@ impl ApiService {
             }
         }
 
-        let (probe_id, completion) = match self
-            .probes
-            .start_for_job(source, DownloadOptions::default())
-            .await
+        // The settings page owns the quick download defaults. The core builds
+        // the options once and uses the same set for the probe and the job, so
+        // the two phases cannot disagree about quality or sponsor removal.
+        let options = quick_download_options(&self.context.settings_snapshot().await);
+        let (probe_id, completion) = match self.probes.start_for_job(source, options.clone()).await
         {
             Ok(started) => started,
             Err(error) => return Self::error(&error, "download could not start"),
@@ -1346,8 +1347,16 @@ impl ApiService {
             };
             match outcome {
                 Ok(session) => {
-                    match create_job_from_probe(&context, &scheduler, session, "", None, "", &[])
-                        .await
+                    match create_job_from_probe(
+                        &context,
+                        &scheduler,
+                        session,
+                        "",
+                        Some(options),
+                        "",
+                        &[],
+                    )
+                    .await
                     {
                         Ok(job) => {
                             if !request_id.is_empty() {
@@ -1391,16 +1400,35 @@ fn output_root_dto(root: &OutputRoot) -> OutputRootDto {
     }
 }
 
+/// Download options for a quick download.
+///
+/// A quick download has no options card, so the stored defaults decide the
+/// quality and whether paid promotion is removed. The list of accepted heights
+/// is published through the options catalog, which keeps the client free of a
+/// hardcoded preset table.
+fn quick_download_options(settings: &AppSettings) -> DownloadOptions {
+    let mut options = DownloadOptions::default();
+    if settings.quick_download.fixed_quality {
+        options.quality = Quality::Height(settings.quick_download.height);
+        options.fixed_height = true;
+    }
+    if settings.quick_download.remove_ads {
+        options.sponsorblock = SponsorBlockMode::Remove;
+    }
+    options
+}
+
 /// Creates and queues a job from a finished probe session.
 ///
 /// Both the explicit add flow and quick download use this function, so option,
-/// naming and output folder resolution live in one place.
+/// naming and output folder resolution live in one place. The caller passes
+/// typed options, so a wire format never travels through the job factory.
 async fn create_job_from_probe(
     context: &Arc<CoreContext>,
     scheduler: &mpsc::Sender<SchedulerCommand>,
     session: ProbeSession,
     profile_id: &str,
-    options_dto: Option<&DownloadOptionsDto>,
+    options: Option<DownloadOptions>,
     title: &str,
     selection: &[u32],
 ) -> Result<Job, (String, String)> {
@@ -1427,9 +1455,7 @@ async fn create_job_from_probe(
         }
     };
 
-    let options = options_dto
-        .map(mapping::options_from_dto)
-        .unwrap_or_else(|| profile.options.clone());
+    let options = options.unwrap_or_else(|| profile.options.clone());
     let title = if title.trim().is_empty() {
         session.title.clone()
     } else {

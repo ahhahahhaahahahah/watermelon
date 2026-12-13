@@ -40,7 +40,7 @@ on uninstall.
 
 ```powershell
 watermelon-cli info
-watermelon-cli add https://example.com/video --quality 1080p
+watermelon-cli add https://example.com/video --quality 1080p --no-ads
 watermelon-cli add https://example.com/video --quality audio --audio-format flac
 watermelon-cli download https://example.com/video
 watermelon-cli output
@@ -53,6 +53,7 @@ watermelon-cli tasks --job <job-id>
 watermelon-cli remove --job <job-id>
 watermelon-cli settings
 watermelon-cli settings-set --theme dark --language russian
+watermelon-cli settings-set --quick-fixed true --quick-height 1080 --quick-no-ads true
 watermelon-cli update-check
 watermelon-cli update
 watermelon-cli diagnostics
@@ -73,7 +74,7 @@ watermelon-cli shutdown
 ```
 
 `catalog` prints the choices a new job accepts, so a headless client never
-carries its own copy of the supported audio formats.
+carries its own copy of the supported audio formats or video heights.
 
 The CLI connects to the same core as the desktop application. Only one core
 instance owns a data directory; the application and the CLI share it. Every
@@ -95,8 +96,14 @@ empty and glides back to the middle when the last card or download disappears.
 Downloads are rendered inside the add page, below the composer. There is no
 separate queue tab and no row selection: every row carries its own pause,
 resume and remove actions, and the scheduler pushes an aggregate with speed and
-remaining time. A finished row shows only its title and state. The sidebar has
-only **Add** and **Settings**.
+remaining time. A finished row shows only its title, its state and a remove
+action that drops the row while the downloaded file stays. The header carries
+the logo and a gear: the add page is the main screen, and settings open over it
+from the gear.
+
+While an application update is installed, the window is covered by an
+**Updating Watermelon** card with a progress bar. A toolchain update never
+covers the page.
 
 Closing the window hides it to the tray. Minimizing keeps the window on the
 taskbar. The window is never destroyed, so opening it from the tray always
@@ -116,10 +123,13 @@ values.
   and the switch are visible. Turning it off keeps the endpoint, the bypass
   list, the stored password and the selected cookie jar, so turning it on again
   restores the previous configuration.
-- **Logs** opens the data folder that contains the JSONL log files.
-- **Check for updates** checks the application release channel and the toolchain
-  channels in one pass. A found update is installed immediately; there is no
-  confirmation step and no second button.
+- **Other** groups the secondary configuration. Logs open the data folder that
+  contains the JSONL log files. The update block shows the installed version and
+  only reports a toolchain that is missing, outdated or broken. **Check for
+  updates** checks the application release channel and the toolchain channels in
+  one pass; a found update is installed immediately.
+- **Download now** holds the defaults a quick download uses: a fixed height
+  instead of the best available one, and SponsorBlock removal of paid promotion.
 
 ## Network
 
@@ -163,9 +173,12 @@ first. The explicit configuration path offers only those heights, and for a
 mixed selection only the heights every selected item has. `best` and `audio`
 remain abstract choices. Selecting **Audio only** replaces the height selector
 with the audio format selector; the format list comes from the core, so a new
-format or a second engine needs no client change. A flat playlist entry carries
-no format metadata, so those items download the best available quality per
-item. The quick download path always uses `best`.
+format or a second engine needs no client change. **No ads** removes paid
+promotion segments with SponsorBlock for the job being configured. A flat
+playlist entry carries no format metadata, so those items download the best
+available quality per item. The quick download path uses the defaults stored in
+settings, which can pin a height (falling back to the best stream the item
+offers) and remove paid promotion.
 
 ## Behavior
 
@@ -173,9 +186,13 @@ item. The quick download path always uses `best`.
 - Quitting from the tray stops the client; the core keeps working so a download
   is never interrupted by closing a window. Use `watermelon-cli shutdown` to
   stop the core.
-- Pause keeps partial files so a task can resume; cancel removes staging.
-- Removing a job cancels its runner, deletes the stored job and discards its
-  staging. Every connected client drops the row on the removal event.
+- Pause keeps partial files so a task can resume; cancel removes staging. A
+  pause requested while the engine is postprocessing is deferred until that pass
+  ends, because a half-written intermediate file cannot be probed.
+- Removing an active job cancels its runner, deletes the stored job and discards
+  its staging; the request answers after the process tree is gone. Removing a
+  finished job deletes only the row: the file and its library record stay.
+  Every connected client drops the row on the removal event.
 - A task is complete only after its files are moved and recorded in the library.
 - The library is a core record used for duplicate detection and is available
   through `watermelon-cli library`; the desktop application does not render it.

@@ -166,7 +166,12 @@ impl TaskState {
         use TaskState::*;
         match self {
             Pending => matches!(next, Running | Skipped | Canceled | Paused),
-            Running => matches!(next, Finalizing | Failed | Paused | Canceling | Interrupted),
+            // A transient failure returns the task to the queue for another
+            // attempt without a new user action.
+            Running => matches!(
+                next,
+                Pending | Finalizing | Failed | Paused | Canceling | Interrupted
+            ),
             Finalizing => matches!(next, Completed | Failed | Interrupted),
             Failed => matches!(next, Pending | Canceled),
             Paused => matches!(next, Pending | Canceled),

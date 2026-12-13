@@ -25,6 +25,13 @@ impl Quality {
     /// exists only to reject malformed input.
     pub const MAX_HEIGHT: u32 = 16384;
 
+    /// Heights offered as quick download presets, highest first.
+    ///
+    /// The catalog is built from this list, so a preset reaches every client
+    /// without a protocol change. A probe still reports the heights an item
+    /// actually offers; this list only bounds the abstract presets.
+    pub const COMMON_HEIGHTS: [u32; 9] = [4320, 2160, 1440, 1080, 720, 480, 360, 240, 144];
+
     pub fn as_str(self) -> String {
         match self {
             Self::Best => "best".to_string(),
@@ -178,6 +185,13 @@ impl Default for Aria2cOptions {
 #[serde(default)]
 pub struct DownloadOptions {
     pub quality: Quality,
+    /// True when a concrete height is an exact request instead of a ceiling.
+    ///
+    /// A quick download pins the height the user chose and falls back to the
+    /// best available stream when the item does not offer it. The explicit
+    /// configuration path keeps the ceiling semantics, because there a height
+    /// means "no higher than".
+    pub fixed_height: bool,
     pub format_id: Option<String>,
     pub container: Option<Container>,
     pub audio_format: AudioFormat,
@@ -199,6 +213,7 @@ impl Default for DownloadOptions {
     fn default() -> Self {
         Self {
             quality: Quality::Best,
+            fixed_height: false,
             format_id: None,
             container: None,
             audio_format: AudioFormat::Mp3,

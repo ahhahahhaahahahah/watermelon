@@ -64,6 +64,27 @@
     <Setter Property="Opacity" Value="0.6" />
   </Style>
 
+  <!-- A chip is a toggle that reads as a choice, not as a form control. It is
+       used for per-download switches inside the options card. -->
+  <Style Selector="ToggleButton.chip">
+    <Setter Property="Background" Value="{DynamicResource SurfaceAlt}" />
+    <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Border}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="999" />
+    <Setter Property="Padding" Value="12,6" />
+    <Setter Property="FontWeight" Value="Medium" />
+  </Style>
+
+  <Style Selector="ToggleButton.chip:checked /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource Brand}" />
+  </Style>
+
+  <Style Selector="ToggleButton.chip:checked">
+    <Setter Property="Foreground" Value="{DynamicResource OnBrand}" />
+    <Setter Property="BorderThickness" Value="0" />
+  </Style>
+
   <Style Selector="Button.cookie-action">
     <Setter Property="Transitions">
       <Transitions>
@@ -79,27 +100,6 @@
 
   <Style Selector="Button.cookie-action:pressed">
     <Setter Property="Opacity" Value="0.62" />
-  </Style>
-
-  <Style Selector="Button.nav">
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="HorizontalAlignment" Value="Stretch" />
-    <Setter Property="HorizontalContentAlignment" Value="Left" />
-    <Setter Property="Padding" Value="12,9" />
-    <Setter Property="FontWeight" Value="Normal" />
-  </Style>
-
-  <Style Selector="Button.nav:pointerover /template/ ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource NavHover}" />
-  </Style>
-
-  <Style Selector="Button.nav.active /template/ ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource NavActive}" />
-  </Style>
-
-  <Style Selector="Button.nav.active">
-    <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
 
   <Style Selector="TextBox">

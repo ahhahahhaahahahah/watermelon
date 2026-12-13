@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -32,6 +32,8 @@ const TICK_INTERVAL: Duration = Duration::from_millis(400);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_ATTEMPTS: u32 = 4;
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
+/// Upper bound for waiting on a cancelled runner before its staging is removed.
+const REMOVE_GRACE: Duration = Duration::from_secs(15);
 
 /// Reason recorded on an active task before its cancellation token fires.
 const STOP_NONE: u8 = 0;
@@ -95,6 +97,9 @@ struct ActiveTask {
     job_id: JobId,
     cancel: CancellationToken,
     stop_reason: Arc<AtomicU8>,
+    /// Set once the engine reports that the transfer finished and the
+    /// postprocessing pass started. A pause must not kill that pass.
+    postprocessing: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -413,6 +418,7 @@ impl Scheduler {
 
         let cancel = CancellationToken::new();
         let stop_reason = Arc::new(AtomicU8::new(STOP_NONE));
+        let postprocessing = Arc::new(AtomicBool::new(false));
         let context = self.context.clone();
         let command_tx = self.command_tx.clone();
         let job_id = task.job_id;
@@ -420,6 +426,7 @@ impl Scheduler {
         let (output_root, root_id) = self.resolve_output_root(&job).await?;
         let runner_reason = stop_reason.clone();
         let runner_cancel = cancel.clone();
+        let runner_postprocessing = postprocessing.clone();
 
         let handle = tokio::spawn(async move {
             let inner = tokio::spawn(run_task(TaskRun {
@@ -431,6 +438,7 @@ impl Scheduler {
                 root_id,
                 cancel: runner_cancel,
                 stop_reason: runner_reason,
+                postprocessing: runner_postprocessing,
             }));
             let outcome = match inner.await {
                 Ok(outcome) => outcome,
@@ -466,6 +474,7 @@ impl Scheduler {
                 job_id: task.job_id,
                 cancel,
                 stop_reason,
+                postprocessing,
                 handle: Some(handle),
             },
         );
@@ -677,7 +686,18 @@ impl Scheduler {
         for task in tasks {
             if let Some(active) = self.active.get(&task.id) {
                 active.stop_reason.store(STOP_PAUSE, Ordering::SeqCst);
-                active.cancel.cancel();
+                // Postprocessing is one ffmpeg pass that cannot resume halfway:
+                // killing it leaves a file ffprobe cannot read. The pause is
+                // deferred until the process exits on its own, and the task is
+                // parked afterwards with its staging intact.
+                if active.postprocessing.load(Ordering::SeqCst) {
+                    self.context.logger.log(
+                        LogEntry::new(LogLevel::Debug, "scheduler", "pause deferred")
+                            .field("task_id", task.id.to_string()),
+                    );
+                } else {
+                    active.cancel.cancel();
+                }
                 continue;
             }
             let mut updated = task.clone();
@@ -834,9 +854,11 @@ impl Scheduler {
 
     /// Removes a job and every trace of it.
     ///
-    /// Active runners are cancelled first. A runner that already passed the
-    /// engine call checks its token and the stored job before finalizing, so no
-    /// file appears for a job the user removed.
+    /// Active runners are cancelled first and awaited, so a process cannot
+    /// write into staging after it was deleted. A runner that already passed
+    /// the engine call checks its token and the stored job before finalizing,
+    /// so no file appears for a job the user removed. Downloaded files that
+    /// were already finalized live outside staging and stay untouched.
     async fn remove_job(&mut self, job_id: JobId) -> Result<(), String> {
         let Some(job) = self
             .context
@@ -849,13 +871,30 @@ impl Scheduler {
         };
         let output_root = self.resolve_output_root(&job).await.ok();
 
-        for active in self.active.values() {
-            if active.job_id == job_id {
+        let task_ids: Vec<TaskId> = self
+            .active
+            .iter()
+            .filter(|(_, active)| active.job_id == job_id)
+            .map(|(task_id, _)| *task_id)
+            .collect();
+        let mut handles = Vec::with_capacity(task_ids.len());
+        for task_id in task_ids {
+            if let Some(mut active) = self.active.remove(&task_id) {
                 active.stop_reason.store(STOP_CANCEL, Ordering::SeqCst);
                 active.cancel.cancel();
+                if let Some(handle) = active.handle.take() {
+                    handles.push(handle);
+                }
             }
         }
-        self.active.retain(|_, active| active.job_id != job_id);
+        if !handles.is_empty() {
+            let _ = tokio::time::timeout(REMOVE_GRACE, async {
+                for handle in handles {
+                    let _ = handle.await;
+                }
+            })
+            .await;
+        }
 
         self.context
             .store
@@ -907,6 +946,9 @@ struct TaskRun {
     root_id: watermelon_domain::OutputRootId,
     cancel: CancellationToken,
     stop_reason: Arc<AtomicU8>,
+    /// Shared with the scheduler so a pause can tell a transfer from the
+    /// postprocessing pass that follows it.
+    postprocessing: Arc<AtomicBool>,
 }
 
 /// Runs one task: engine download, then finalization.
@@ -920,6 +962,7 @@ async fn run_task(run: TaskRun) -> TaskOutcome {
         root_id,
         cancel,
         stop_reason,
+        postprocessing,
     } = run;
     let Some(job) = context.store.get_job(task.job_id).await.ok().flatten() else {
         return TaskOutcome::Failed {
@@ -985,6 +1028,7 @@ async fn run_task(run: TaskRun) -> TaskOutcome {
         last_emit: std::sync::Mutex::new(None),
         downloaded: sink_downloaded.clone(),
         total: sink_total.clone(),
+        postprocessing,
     });
 
     let request = DownloadRequest {
@@ -1035,8 +1079,33 @@ async fn run_task(run: TaskRun) -> TaskOutcome {
             return stop_task(&context, &task, target, &staging).await;
         }
 
+        // A cancelled postprocessing pass leaves a half-written intermediate
+        // file that ffprobe cannot read. The first such failure is retried from
+        // an empty staging instead of on top of the broken file.
+        let clean_retry = error.kind() == EngineErrorKind::Postprocessing && task.attempts == 0;
+        if clean_retry {
+            let _ = context.fs.remove_dir_all(&staging).await;
+            if let Err(error) = context.fs.create_dir_all(&staging).await {
+                context.logger.log(
+                    LogEntry::new(LogLevel::Error, "scheduler", "staging reset failed")
+                        .field("task_id", task.id.to_string())
+                        .field("error", error.to_string()),
+                );
+                return TaskOutcome::Failed {
+                    error: EngineErrorInfo {
+                        kind: EngineErrorKind::PathInvalid,
+                        message: error.to_string(),
+                        detail: None,
+                        exit_code: None,
+                    },
+                    transient: false,
+                };
+            }
+        }
+
         let mut updated = task.clone();
-        let transient = error.is_transient() && updated.attempts + 1 < MAX_ATTEMPTS;
+        let transient =
+            clean_retry || (error.is_transient() && updated.attempts + 1 < MAX_ATTEMPTS);
         updated.attempts += 1;
         updated.error = Some(ErrorInfo {
             code: error.kind().as_str().to_string(),
@@ -1067,8 +1136,12 @@ async fn run_task(run: TaskRun) -> TaskOutcome {
     }
 
     // A removal can land while the engine is finishing. The job row may already
-    // be gone, so finalization must not run for it.
+    // be gone, so finalization must not run for it. A pause requested during
+    // postprocessing arrives here as a reason without a cancelled token: the
+    // process finished on its own, and the task is parked instead of finalized.
+    let stop = stop_reason.load(Ordering::SeqCst);
     if cancel.is_cancelled()
+        || stop != STOP_NONE
         || context
             .store
             .get_job(task.job_id)
@@ -1077,7 +1150,7 @@ async fn run_task(run: TaskRun) -> TaskOutcome {
             .flatten()
             .is_none()
     {
-        let target = stop_target(stop_reason.load(Ordering::SeqCst));
+        let target = stop_target(stop);
         return stop_task(&context, &task, target, &staging).await;
     }
 
@@ -1219,12 +1292,18 @@ struct TaskSink {
     last_emit: std::sync::Mutex<Option<Instant>>,
     downloaded: Arc<std::sync::atomic::AtomicU64>,
     total: Arc<std::sync::atomic::AtomicU64>,
+    /// Shared with the scheduler so a pause can tell a transfer from the
+    /// postprocessing pass that follows it.
+    postprocessing: Arc<AtomicBool>,
 }
 
 impl EventSink for TaskSink {
     fn emit(&self, event: EngineEvent) {
         match event {
             EngineEvent::Progress(mut progress) => {
+                if progress.phase == TransferPhase::Postprocessing {
+                    self.postprocessing.store(true, Ordering::SeqCst);
+                }
                 if let Some(downloaded) = progress.downloaded_bytes {
                     self.downloaded
                         .store(downloaded, std::sync::atomic::Ordering::Relaxed);

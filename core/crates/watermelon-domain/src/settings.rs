@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::DomainError;
 use crate::ids::OutputRootId;
 use crate::network::NetworkSettings;
+use crate::options::Quality;
 
 /// Repository slug that owns the release channel.
 ///
@@ -92,6 +93,32 @@ impl Language {
     }
 }
 
+/// Defaults a quick download uses when the user provides only a link.
+///
+/// The settings page owns these values, and the core applies them when it
+/// probes and creates the job itself, so a headless client gets the same result
+/// as the desktop composer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QuickDownloadSettings {
+    /// Download a fixed height instead of the best available one.
+    pub fixed_quality: bool,
+    /// Height used when `fixed_quality` is on.
+    pub height: u32,
+    /// Remove sponsor segments with SponsorBlock.
+    pub remove_ads: bool,
+}
+
+impl Default for QuickDownloadSettings {
+    fn default() -> Self {
+        Self {
+            fixed_quality: false,
+            height: 1080,
+            remove_ads: false,
+        }
+    }
+}
+
 /// Application settings edited by the user.
 ///
 /// Values that belong to the release channel or to internal retention policy are
@@ -109,6 +136,8 @@ pub struct AppSettings {
     /// the folder changes so artifacts of earlier downloads stay addressable.
     pub output_root: Option<OutputRootId>,
     pub network: NetworkSettings,
+    /// Defaults applied by a quick download.
+    pub quick_download: QuickDownloadSettings,
 }
 
 impl Default for AppSettings {
@@ -120,6 +149,7 @@ impl Default for AppSettings {
             keep_toolchain_sets: 3,
             output_root: None,
             network: NetworkSettings::default(),
+            quick_download: QuickDownloadSettings::default(),
         }
     }
 }
@@ -130,6 +160,12 @@ impl AppSettings {
             return Err(DomainError::InvalidOption {
                 field: "keep_toolchain_sets".to_string(),
                 reason: "must be between 1 and 10".to_string(),
+            });
+        }
+        if !(1..=Quality::MAX_HEIGHT).contains(&self.quick_download.height) {
+            return Err(DomainError::InvalidOption {
+                field: "quick_download.height".to_string(),
+                reason: format!("height must be between 1 and {}", Quality::MAX_HEIGHT),
             });
         }
         self.network.validate()?;

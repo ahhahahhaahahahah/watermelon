@@ -157,26 +157,55 @@
         </StackPanel>
       </Border>
 
+      <!-- One card groups the secondary configuration: diagnostics, the release
+           channel and the defaults a quick download uses. Logs stay first
+           because they are the first place to look when something fails. -->
       <Border Classes="card">
-        <StackPanel Spacing="12">
-          <TextBlock Text="{loc:Loc settings.logs}" Classes="h2" />
-          <Button HorizontalAlignment="Left" Command="{Binding OpenLogsCommand}">
-            <TextBlock Text="{loc:Loc settings.logs_open}" />
-          </Button>
-        </StackPanel>
-      </Border>
+        <StackPanel Spacing="16">
+          <TextBlock Text="{loc:Loc settings.other}" Classes="h2" />
 
-      <Border Classes="card">
-        <StackPanel Spacing="12">
-          <TextBlock Text="{loc:Loc settings.updates}" Classes="h2" />
-          <Button Classes="primary" HorizontalAlignment="Left"
-                  Command="{Binding CheckUpdatesCommand}"
-                  IsEnabled="{Binding !IsCheckingUpdates}">
-            <TextBlock Text="{loc:Loc settings.update_check}" />
-          </Button>
-          <TextBlock Text="{loc:Loc settings.update_hint}" Classes="caption" />
-          <TextBlock Text="{Binding UpdateStatus}" Classes="caption"
-                     IsVisible="{Binding UpdateStatus, Converter={StaticResource NotEmpty}}" />
+          <StackPanel Spacing="10">
+            <TextBlock Text="{loc:Loc settings.logs}" FontWeight="SemiBold" />
+            <Button HorizontalAlignment="Left" Command="{Binding OpenLogsCommand}">
+              <TextBlock Text="{loc:Loc settings.logs_open}" />
+            </Button>
+          </StackPanel>
+
+          <Border Height="1" Background="{DynamicResource Border}" />
+
+          <StackPanel Spacing="10">
+            <TextBlock Text="{loc:Loc settings.updates}" FontWeight="SemiBold" />
+            <Button Classes="primary" HorizontalAlignment="Left"
+                    Command="{Binding CheckUpdatesCommand}"
+                    IsEnabled="{Binding !IsCheckingUpdates}">
+              <TextBlock Text="{loc:Loc settings.update_check}" />
+            </Button>
+            <TextBlock Text="{loc:Loc settings.update_hint}" Classes="caption" />
+            <TextBlock Text="{Binding UpdateStatus}" Classes="caption"
+                       IsVisible="{Binding UpdateStatus, Converter={StaticResource NotEmpty}}" />
+          </StackPanel>
+
+          <Border Height="1" Background="{DynamicResource Border}" />
+
+          <StackPanel Spacing="10">
+            <TextBlock Text="{loc:Loc settings.quick}" FontWeight="SemiBold" />
+            <StackPanel Orientation="Horizontal" Spacing="10">
+              <CheckBox Content="{loc:Loc settings.quick_fixed}"
+                        IsChecked="{Binding QuickFixedQuality}" />
+              <ComboBox Width="110"
+                        ItemsSource="{Binding QuickHeights}"
+                        SelectedItem="{Binding SelectedQuickHeight}"
+                        IsEnabled="{Binding QuickFixedQuality}">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:SettingOption">
+                    <TextBlock Text="{Binding Label}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+            </StackPanel>
+            <CheckBox Content="{loc:Loc settings.quick_remove_ads}"
+                      IsChecked="{Binding QuickRemoveAds}" />
+          </StackPanel>
         </StackPanel>
       </Border>
 

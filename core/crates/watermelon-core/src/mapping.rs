@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use watermelon_domain::{
     AppSettings, Artifact, AudioFormat, CookieJar, CookieMode, CookieSettings, DownloadOptions,
     Job, JobManifest, JobProgress, Language, LibraryEntry, MediaItem, NamingTemplates,
-    NetworkSettings, Profile, ProxyEndpoint, ProxyMode, ProxyScheme, ProxySettings, Task,
+    NetworkSettings, Profile, ProxyEndpoint, ProxyMode, ProxyScheme, ProxySettings, Quality, Task,
     TaskProgress, ThemeMode, ToolchainRecord, UpdateStatus,
 };
 use watermelon_ipc::proto::{
@@ -66,6 +66,7 @@ pub fn options_to_dto(options: &DownloadOptions) -> DownloadOptionsDto {
 pub fn options_from_dto(dto: &DownloadOptionsDto) -> DownloadOptions {
     DownloadOptions {
         quality: watermelon_domain::Quality::parse(&dto.quality).unwrap_or_default(),
+        fixed_height: false,
         format_id: if dto.format_id.is_empty() {
             None
         } else {
@@ -132,6 +133,7 @@ pub fn options_catalog_to_dto() -> DownloadOptionsCatalogDto {
             .map(|value| value.as_str().to_string())
             .collect(),
         default_audio_format: AudioFormat::default().as_str().to_string(),
+        video_heights: Quality::COMMON_HEIGHTS.to_vec(),
     }
 }
 
@@ -235,6 +237,9 @@ pub fn settings_to_dto(settings: &AppSettings) -> SettingsDto {
         theme: settings.theme.as_str().to_string(),
         language: settings.language.as_str().to_string(),
         network: Some(network_to_dto(&settings.network)),
+        quick_download_height: settings.quick_download.height,
+        quick_download_fixed_quality: settings.quick_download.fixed_quality,
+        quick_download_remove_ads: settings.quick_download.remove_ads,
     }
 }
 
@@ -380,6 +385,15 @@ pub fn apply_settings_patch(
     }
     if let Some(network) = &patch.network {
         settings.network = network_from_dto(network);
+    }
+    if let Some(value) = patch.quick_download_height {
+        settings.quick_download.height = value;
+    }
+    if let Some(value) = patch.quick_download_fixed_quality {
+        settings.quick_download.fixed_quality = value;
+    }
+    if let Some(value) = patch.quick_download_remove_ads {
+        settings.quick_download.remove_ads = value;
     }
     settings.validate()
 }

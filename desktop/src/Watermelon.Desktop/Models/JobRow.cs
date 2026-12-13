@@ -75,7 +75,16 @@ public sealed partial class JobRow : ObservableObject
 
     public bool CanResume => State is "paused" or "interrupted" or "failed" or "completed_with_errors";
 
-    public bool CanRemove => State != "completed";
+    /// <summary>
+    /// Tooltip of the row action.
+    ///
+    /// An active row is cancelled: the core stops the runner and discards the
+    /// partial files. A finished row is only removed from the list, because the
+    /// downloaded file and its library record are a result the user keeps.
+    /// </summary>
+    public string RemoveTip => State is "queued" or "running" or "paused" or "interrupted"
+        ? Localizer.Instance["downloads.cancel"]
+        : Localizer.Instance["downloads.remove"];
 
     public void Update(JobDto dto)
     {
@@ -135,7 +144,7 @@ public sealed partial class JobRow : ObservableObject
         OnPropertyChanged(nameof(ShowProgress));
         OnPropertyChanged(nameof(CanPause));
         OnPropertyChanged(nameof(CanResume));
-        OnPropertyChanged(nameof(CanRemove));
+        OnPropertyChanged(nameof(RemoveTip));
     }
 
     /// <summary>Refreshes computed labels after a language change.</summary>
@@ -143,5 +152,6 @@ public sealed partial class JobRow : ObservableObject
     {
         LiveDetail = BuildLiveDetail();
         OnPropertyChanged(nameof(StateLabel));
+        OnPropertyChanged(nameof(RemoveTip));
     }
 }

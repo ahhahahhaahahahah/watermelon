@@ -15,7 +15,7 @@ namespace Watermelon.CoreClient;
 public sealed class CoreConnection : IAsyncDisposable
 {
     private const uint ProtocolMajor = 1;
-    private const uint ProtocolMinor = 2;
+    private const uint ProtocolMinor = 3;
     private const int MaxFrameBytes = 64 * 1024 * 1024;
 
     private readonly NamedPipeClientStream _pipe;

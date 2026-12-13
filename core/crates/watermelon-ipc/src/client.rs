@@ -12,6 +12,7 @@ use tokio::sync::{broadcast, oneshot, Mutex};
 
 use crate::framing::{read_frame, write_frame, FrameError};
 use crate::proto::{frame, Event, Frame, Hello, Request, Response};
+use crate::{PROTOCOL_MAJOR, PROTOCOL_MINOR};
 
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Response>>>>;
 
@@ -34,8 +35,8 @@ impl IpcClient {
         let hello = Frame {
             request_id: 0,
             kind: Some(frame::Kind::Hello(Hello {
-                protocol_major: 1,
-                protocol_minor: 1,
+                protocol_major: PROTOCOL_MAJOR,
+                protocol_minor: PROTOCOL_MINOR,
                 client_name: "watermelon-client".to_string(),
                 last_event_seq: 0,
             })),
@@ -48,7 +49,7 @@ impl IpcClient {
         let ack = read_frame(&mut reader).await?;
         match ack.kind {
             Some(frame::Kind::HelloAck(ack)) => {
-                if ack.protocol_major != 1 {
+                if ack.protocol_major != PROTOCOL_MAJOR {
                     return Err(FrameError::Decode(format!(
                         "incompatible protocol major {}",
                         ack.protocol_major

@@ -9,7 +9,6 @@
       <ResourceDictionary.MergedDictionaries>
         <ResourceInclude Source="avares://Watermelon/Themes/Tokens.axaml" />
       </ResourceDictionary.MergedDictionaries>
-      <conv:EqualsConverter x:Key="Equals" />
       <conv:NotEmptyConverter x:Key="NotEmpty" />
       <conv:ZeroConverter x:Key="Zero" />
     </ResourceDictionary>

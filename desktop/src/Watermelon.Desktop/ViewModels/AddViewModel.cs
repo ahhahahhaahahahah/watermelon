@@ -75,6 +75,9 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
     private bool _audioOnly;
 
     [ObservableProperty]
+    private bool _removeAds;
+
+    [ObservableProperty]
     private string _status = string.Empty;
 
     public AddViewModel(CoreHostService host)
@@ -198,6 +201,9 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
         Status = Localizer.Instance["add.preparing"];
         IsAdvanced = false;
         Title = string.Empty;
+        AudioOnly = false;
+        RemoveAds = false;
+        SelectedQuality = "best";
         ResetItems();
         await CancelProbeAsync();
         try
@@ -306,8 +312,9 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
                 Requests.CreateJob(_requestId, _probeId, selection, string.Empty, BuildOptions(), Title),
                 CancellationToken.None);
             Responses.EnsureSuccess(response);
-            Status = Localizer.Instance["add.created"];
+            Status = Localizer.Instance["add.queued"];
             ResetItems();
+            RemoveAds = false;
             Url = string.Empty;
             Title = string.Empty;
             _probeId = string.Empty;
@@ -457,6 +464,7 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
         {
             Quality = quality,
             AudioFormat = AudioFormat,
+            Sponsorblock = RemoveAds ? "remove" : "disabled",
             EmbedMetadata = true,
             Retries = 3,
             ConcurrentFragments = 1,
@@ -499,7 +507,7 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
                     OnPropertyChanged(nameof(ShowItems));
                     OnPropertyChanged(nameof(IsComposerCentered));
                 }
-                Status = $"{Items.Count} / {(probe.Item.HasTotalHint ? probe.Item.TotalHint : 0)}";
+                Status = Localizer.Instance.Format("add.found", Items.Count);
                 break;
             case ProbeEventDto.KindOneofCase.Finished:
                 Title = string.IsNullOrWhiteSpace(probe.Finished.Title) ? Title : probe.Finished.Title;
@@ -507,9 +515,7 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
                 {
                     Error = $"{probe.Finished.Error.Code}: {probe.Finished.Error.Message}";
                 }
-                Status = probe.Finished.Truncated
-                    ? $"{Items.Count} / {probe.Finished.Total} (truncated)"
-                    : $"{Items.Count} / {probe.Finished.Total}";
+                Status = Localizer.Instance["add.probe_finished"];
                 IsInspecting = false;
                 OnPropertyChanged(nameof(CanCreate));
                 break;

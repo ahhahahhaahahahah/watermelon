@@ -8,12 +8,13 @@ using Watermelon.Ipc.V1;
 namespace Watermelon.Desktop.ViewModels;
 
 /// <summary>
-/// Shell view model: navigation, connection banner and event routing.
+/// Shell view model: page switching, connection banner, update overlay and
+/// event routing.
 ///
-/// Events arrive on a background thread and are marshalled to the UI thread
-/// before any collection is touched. The shell shows a banner only while the
-/// connection to the core is being restored; a connected core is the normal
-/// state and needs no permanent indicator.
+/// The add page is the main screen; settings open over it from the header. The
+/// shell shows a banner only while something needs the user's attention: a lost
+/// connection or a warning pushed by the core. Events arrive on a background
+/// thread and are marshalled to the UI thread before any collection is touched.
 /// </summary>
 public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 {
@@ -23,10 +24,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private bool _reconnecting;
 
     [ObservableProperty]
-    private ViewModelBase? _currentPage;
-
-    [ObservableProperty]
-    private string _currentKey = "add";
+    private bool _isSettingsOpen;
 
     [ObservableProperty]
     private string _banner = string.Empty;
@@ -34,17 +32,30 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     private bool _hasBanner;
 
+    [ObservableProperty]
+    private bool _isUpdatingApplication;
+
+    [ObservableProperty]
+    private bool _isUpdateProgressIndeterminate;
+
+    [ObservableProperty]
+    private double _updateProgress;
+
     public MainWindowViewModel(CoreHostService host)
     {
         _host = host;
         Add = new AddViewModel(host);
         Settings = new SettingsViewModel(host, _theme);
-        CurrentPage = Add;
     }
 
     public AddViewModel Add { get; }
 
     public SettingsViewModel Settings { get; }
+
+    /// <summary>Tooltip of the header button: settings, or back to the add page.</summary>
+    public string SettingsToggleTip => IsSettingsOpen
+        ? Localizer.Instance["common.back"]
+        : Localizer.Instance["settings.title"];
 
     /// <summary>Raised when an installer replaces the application files.</summary>
     public event Action? ShutdownRequested;
@@ -62,6 +73,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             await _host.ConnectAsync(_lifetime.Token);
             await RefreshAllAsync(_lifetime.Token);
+            await RefreshUpdateStatusAsync(_lifetime.Token);
         }
         catch (Exception error)
         {
@@ -78,6 +90,23 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         await Add.LoadAsync(cancellationToken);
         await Settings.LoadOutputRootAsync();
         await Settings.LoadCookiesAsync();
+        await Settings.LoadSystemInfoAsync();
+    }
+
+    /// <summary>
+    /// Loads the update status once the connection is ready.
+    ///
+    /// A maintenance pass can start before the window exists, so the overlay
+    /// must be reconstructed from the stored status instead of waiting for the
+    /// next change event.
+    /// </summary>
+    private async Task RefreshUpdateStatusAsync(CancellationToken cancellationToken)
+    {
+        var response = await _host.CallAsync(Requests.UpdateStatus(), cancellationToken);
+        if (response.KindCase == Response.KindOneofCase.UpdateStatus)
+        {
+            ApplyUpdate(response.UpdateStatus);
+        }
     }
 
     private void OnConnectionChanged(bool connected)
@@ -102,6 +131,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             Settings.Apply(snapshot.Settings ?? new SettingsDto());
             Settings.ApplyOutputRoot(snapshot.OutputRoot);
+            Settings.ApplyOptionsCatalog(snapshot.OptionsCatalog);
             Add.ApplyOptionsCatalog(snapshot.OptionsCatalog);
             _theme.Apply(snapshot.Settings?.Theme ?? "system");
             _ = Add.Downloads.LoadAsync(CancellationToken.None);
@@ -141,7 +171,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 var status = value.UpdateChanged.Status;
                 if (status is not null)
                 {
-                    Settings.ApplyUpdate(status);
+                    ApplyUpdate(status);
                 }
             }
             if (value.KindCase == Event.KindOneofCase.Warning)
@@ -150,6 +180,39 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 HasBanner = true;
             }
         });
+    }
+
+    /// <summary>Routes one status to the settings block and the overlay.</summary>
+    private void ApplyUpdate(UpdateStatusDto status)
+    {
+        Settings.ApplyUpdate(status);
+        ApplyUpdateOverlay(status);
+    }
+
+    /// <summary>
+    /// Drives the full-window update overlay.
+    ///
+    /// Only an application update shows it: a toolchain install keeps working
+    /// in the background and must not cover the page. The overlay disappears on
+    /// every other state, including a failure.
+    /// </summary>
+    private void ApplyUpdateOverlay(UpdateStatusDto status)
+    {
+        var installing = status.State is "downloading_application" or "restarting";
+        var application = status.Application;
+        IsUpdatingApplication = installing && application is { UpdateAvailable: true };
+        if (!IsUpdatingApplication)
+        {
+            UpdateProgress = 0;
+            IsUpdateProgressIndeterminate = false;
+            return;
+        }
+        var total = application?.TotalBytes ?? 0;
+        var downloaded = application?.DownloadedBytes ?? 0;
+        IsUpdateProgressIndeterminate = total == 0;
+        UpdateProgress = total == 0
+            ? 0
+            : Math.Clamp(downloaded * 100.0 / total, 0, 100);
     }
 
     /// <summary>
@@ -169,6 +232,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             Add.RefreshLocalization();
             Settings.RefreshLocalization();
+            OnPropertyChanged(nameof(SettingsToggleTip));
             if (_reconnecting)
             {
                 Banner = Localizer.Instance["status.reconnecting"];
@@ -176,15 +240,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         });
     }
 
+    /// <summary>Opens the settings page over the add page, or returns to it.</summary>
     [RelayCommand]
-    private void Navigate(string key)
+    private void ToggleSettings()
     {
-        CurrentKey = key;
-        CurrentPage = key switch
-        {
-            "settings" => Settings,
-            _ => Add,
-        };
+        IsSettingsOpen = !IsSettingsOpen;
+        OnPropertyChanged(nameof(SettingsToggleTip));
     }
 
     [RelayCommand]
