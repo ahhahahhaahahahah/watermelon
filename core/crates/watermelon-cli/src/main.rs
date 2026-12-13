@@ -73,12 +73,8 @@ enum Command {
     Settings,
     /// Lists installed toolchain sets.
     Tools,
-    /// Installs a toolchain from a signed manifest.
-    ToolsInstall {
-        /// Manifest URL. The configured default is used when omitted.
-        #[arg(long, default_value = "")]
-        url: String,
-    },
+    /// Installs the newest toolchain resolved from the upstream channels.
+    ToolsInstall,
     /// Re-runs health checks for a toolchain set.
     ToolsCheck {
         #[arg(long)]
@@ -262,13 +258,11 @@ async fn run(arguments: Arguments) -> Result<(), String> {
             )
             .await?,
         )?,
-        Command::ToolsInstall { url } => render(
+        Command::ToolsInstall => render(
             call(
                 &client,
                 Request {
-                    kind: Some(request::Kind::ToolsInstall(ToolsInstallRequest {
-                        manifest_url: url,
-                    })),
+                    kind: Some(request::Kind::ToolsInstall(ToolsInstallRequest {})),
                 },
             )
             .await?,
@@ -634,8 +628,8 @@ fn render(response: Response) -> Result<(), String> {
             println!("notifications        {}", settings.notifications_enabled);
             println!("minimize_to_tray     {}", settings.minimize_to_tray);
             println!("autostart            {}", settings.autostart);
-            println!("toolchain_manifest   {}", settings.toolchain_manifest_url);
             println!("update_manifest      {}", settings.update_manifest_url);
+            println!("check_toolchain      {}", settings.check_toolchain_on_start);
             println!("keep_toolchain_sets  {}", settings.keep_toolchain_sets);
             println!("log_retention_days   {}", settings.log_retention_days);
             if let Some(network) = &settings.network {

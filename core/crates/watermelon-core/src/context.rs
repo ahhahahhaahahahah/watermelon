@@ -45,6 +45,8 @@ pub struct ToolchainState {
 
 pub struct CoreContext {
     pub data_dir: PathBuf,
+    /// Operating system name and build, reported by the host.
+    pub os: String,
     pub settings: Arc<dyn SettingsStore>,
     pub settings_cache: Arc<tokio::sync::RwLock<AppSettings>>,
     pub fs: Arc<dyn FileSystem>,
@@ -58,6 +60,9 @@ pub struct CoreContext {
     pub engines: Arc<EngineRegistry>,
     pub toolchain: Arc<ToolchainManager>,
     pub toolchain_state: Arc<tokio::sync::RwLock<Option<ToolchainState>>>,
+    /// Serializes installation and activation so two requests cannot resolve
+    /// into the same scratch directory or activate different sets at once.
+    pub toolchain_install: tokio::sync::Mutex<()>,
     pub network: Arc<NetworkService>,
     pub finalizer: Arc<Finalizer>,
     pub progress: Arc<ProgressCache>,

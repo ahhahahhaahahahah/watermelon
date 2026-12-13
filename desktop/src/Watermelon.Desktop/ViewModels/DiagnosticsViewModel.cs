@@ -65,8 +65,8 @@ public sealed partial class DiagnosticsViewModel : ViewModelBase
                 DatabaseSize = Formatters.Bytes(value.DatabaseSizeBytes);
                 FreeDisk = Formatters.Bytes(value.FreeDiskBytes);
                 ToolchainState = value.ToolchainReady
-                    ? Localizer.Instance["tools.healthy"]
-                    : Localizer.Instance["tools.none"];
+                    ? Localizer.Instance["diagnostics.toolchain_healthy"]
+                    : Localizer.Instance["diagnostics.toolchain_missing"];
             }
 
             var logs = Responses.EnsureSuccess(

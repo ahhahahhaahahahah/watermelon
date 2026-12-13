@@ -44,7 +44,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         Add = new AddViewModel(host);
         Queue = new QueueViewModel(host);
         Library = new LibraryViewModel(host);
-        Tools = new ToolsViewModel(host);
         Settings = new SettingsViewModel(host, _theme);
         Diagnostics = new DiagnosticsViewModel(host);
         CurrentPage = Add;
@@ -56,8 +55,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     public LibraryViewModel Library { get; }
 
-    public ToolsViewModel Tools { get; }
-
     public SettingsViewModel Settings { get; }
 
     public DiagnosticsViewModel Diagnostics { get; }
@@ -67,7 +64,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         new NavigationItem("add", "nav.add"),
         new NavigationItem("queue", "nav.queue"),
         new NavigationItem("library", "nav.library"),
-        new NavigationItem("tools", "nav.tools"),
         new NavigationItem("settings", "nav.settings"),
         new NavigationItem("diagnostics", "nav.diagnostics"),
     };
@@ -109,9 +105,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         await Queue.LoadAsync(cancellationToken).ConfigureAwait(false);
         await Library.LoadAsync(cancellationToken).ConfigureAwait(false);
-        await Tools.LoadAsync(cancellationToken).ConfigureAwait(false);
         await Settings.LoadRootsAsync().ConfigureAwait(false);
         await Settings.LoadCookiesAsync().ConfigureAwait(false);
+        await Settings.LoadToolchainAsync().ConfigureAwait(false);
         await Diagnostics.LoadAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -132,6 +128,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             Settings.Apply(snapshot.Settings ?? new SettingsDto());
             _theme.Apply(snapshot.Settings?.Theme ?? "system");
             _ = Settings.LoadCookiesAsync();
+            _ = Settings.LoadToolchainAsync();
             if (snapshot.Toolchain is null)
             {
                 Banner = Localizer.Instance["status.toolchain_missing"];
@@ -151,7 +148,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             Queue.HandleEvent(value);
             Add.HandleEvent(value);
             Library.HandleEvent(value);
-            Tools.HandleEvent(value);
+            Settings.HandleEvent(value);
             if (value.KindCase == Event.KindOneofCase.SettingsChanged)
             {
                 var settings = value.SettingsChanged.Settings;
@@ -176,7 +173,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             Add.RefreshLocalization();
             Queue.RefreshLocalization();
             Library.RefreshLocalization();
-            Tools.RefreshLocalization();
             Settings.RefreshLocalization();
             Diagnostics.RefreshLocalization();
             foreach (var job in Queue.Jobs)
@@ -203,7 +199,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             "queue" => Queue,
             "library" => Library,
-            "tools" => Tools,
             "settings" => Settings,
             "diagnostics" => Diagnostics,
             _ => Add,

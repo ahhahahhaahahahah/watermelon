@@ -1,15 +1,20 @@
-//! Toolchain manifest format and signature verification.
+//! Toolchain manifest.
 //!
-//! The manifest is a JSON document signed with Ed25519. The signature is
-//! distributed next to it as base64. The public key is compiled into the
-//! application, so a compromised host cannot serve a different toolchain.
+//! A manifest describes one installed set: every component archive and every
+//! Python wheel with its exact URL, size and SHA-256. It is produced locally by
+//! the resolver from upstream metadata, stored in the database with the set and
+//! never fetched from a channel: the toolchain moves independently of the
+//! application and has no signed pointer to keep in sync.
+//!
+//! The Ed25519 helper verifies application update manifests against the
+//! compiled public key.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub const MANIFEST_FORMAT: u32 = 1;
 
-/// Ed25519 public key used to verify toolchain and update manifests.
+/// Ed25519 public key used to verify application update manifests.
 pub const MANIFEST_PUBLIC_KEY_B64: &str = "r0CUJ0PPY7GgLm7gWuMXYh3Tqq6y8O/ZR3fMCYjb41I=";
 
 const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
@@ -52,13 +57,13 @@ pub struct ManifestComponent {
     pub role: ComponentRole,
     pub version: String,
     pub kind: ComponentKind,
+    /// File name the artifact is stored under in the download directory.
+    pub file: String,
     pub url: String,
     pub sha256: String,
     pub size: u64,
     /// Path of the executable relative to the component directory.
     pub executable: String,
-    /// Optional subdirectory inside the archive that contains the payload.
-    pub archive_root: Option<String>,
     pub license: String,
     pub source_url: String,
 }
@@ -83,32 +88,12 @@ pub struct ToolchainManifest {
     pub created_at: String,
     pub components: Vec<ManifestComponent>,
     pub python_packages: Vec<ManifestPythonPackage>,
-    /// Top level pip requirements, for example `yt-dlp==2026.11.01`.
+    /// Top level pip requirements with the exact resolved versions.
     #[serde(default)]
     pub python_install: Vec<String>,
 }
 
 impl ToolchainManifest {
-    pub fn parse_and_verify(raw: &[u8], signature_b64: &str) -> Result<Self, ManifestError> {
-        if raw.len() as u64 > MAX_MANIFEST_BYTES {
-            return Err(ManifestError::Malformed(
-                "manifest is too large".to_string(),
-            ));
-        }
-        verify_signature(raw, signature_b64)?;
-        let manifest: Self = serde_json::from_slice(raw)
-            .map_err(|error| ManifestError::Malformed(error.to_string()))?;
-        if manifest.format != MANIFEST_FORMAT {
-            return Err(ManifestError::UnsupportedFormat {
-                found: manifest.format,
-            });
-        }
-        if manifest.components.is_empty() {
-            return Err(ManifestError::Empty);
-        }
-        Ok(manifest)
-    }
-
     pub fn component(&self, role: ComponentRole) -> Option<&ManifestComponent> {
         self.components
             .iter()
@@ -116,11 +101,17 @@ impl ToolchainManifest {
     }
 
     pub fn python_package(&self, id: &str) -> Option<&ManifestPythonPackage> {
-        self.python_packages.iter().find(|package| package.id == id)
+        let normalized = crate::policy::normalize(id);
+        self.python_packages
+            .iter()
+            .find(|package| crate::policy::normalize(&package.id) == normalized)
     }
 
     /// Validates declared hashes before any download starts.
     pub fn validate_hashes(&self) -> Result<(), ManifestError> {
+        if self.components.is_empty() {
+            return Err(ManifestError::Empty);
+        }
         for component in &self.components {
             validate_hash(&component.sha256)?;
         }
@@ -128,6 +119,28 @@ impl ToolchainManifest {
             validate_hash(&package.sha256)?;
         }
         Ok(())
+    }
+
+    /// Serializes the manifest exactly as it is stored and re-read.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, ManifestError> {
+        serde_json::to_vec(self).map_err(|error| ManifestError::Malformed(error.to_string()))
+    }
+
+    /// Parses a stored manifest without signature verification.
+    pub fn parse(raw: &[u8]) -> Result<Self, ManifestError> {
+        if raw.len() as u64 > MAX_MANIFEST_BYTES {
+            return Err(ManifestError::Malformed(
+                "manifest is too large".to_string(),
+            ));
+        }
+        let manifest: Self = serde_json::from_slice(raw)
+            .map_err(|error| ManifestError::Malformed(error.to_string()))?;
+        if manifest.format != MANIFEST_FORMAT {
+            return Err(ManifestError::UnsupportedFormat {
+                found: manifest.format,
+            });
+        }
+        Ok(manifest)
     }
 }
 
@@ -140,9 +153,9 @@ fn validate_hash(value: &str) -> Result<(), ManifestError> {
     Ok(())
 }
 
-pub struct ToolchainSignature;
+pub struct ManifestSignature;
 
-impl ToolchainSignature {
+impl ManifestSignature {
     /// Verifies a detached Ed25519 signature over the raw manifest bytes.
     pub fn verify(raw: &[u8], signature_b64: &str) -> Result<(), ManifestError> {
         verify_signature(raw, signature_b64)

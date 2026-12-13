@@ -6,14 +6,17 @@ using Windows.UI.Notifications;
 namespace Watermelon.Desktop.Windows;
 
 /// <summary>
-/// Windows 11 shell integration: Mica backdrop, dark title bar and toasts.
+/// Windows shell integration: backdrop, dark title bar, toasts and autostart.
 ///
-/// Every call is guarded by the OS build. On an unsupported build the methods
-/// return without changing anything; there is no Windows 10 fallback path
-/// because Windows 10 is not a supported platform.
+/// The application supports Windows 10 1809 and newer. Toasts and the process
+/// AUMID exist since 1809; the system backdrop attribute exists since Windows 11
+/// 22H2, so it is applied when the build supports it and the Fluent background
+/// is kept otherwise. The dark title bar uses a different DWM attribute before
+/// Windows 10 2004.
 /// </summary>
 public static class WindowsIntegration
 {
+    private const int DwmwaUseImmersiveDarkModeEarly = 19;
     private const int DwmwaUseImmersiveDarkMode = 20;
     private const int DwmwaSystemBackdropType = 38;
     private const int BackdropMica = 2;
@@ -23,7 +26,11 @@ public static class WindowsIntegration
 
     /// <summary>True when the shell features are available on this build.</summary>
     public static bool IsSupported =>
-        OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
+        OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763);
+
+    /// <summary>True when the system backdrop attribute exists on this build.</summary>
+    public static bool SupportsMica =>
+        OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621);
 
     /// <summary>Registers the process AUMID used by toast notifications.</summary>
     public static void Initialize()
@@ -36,25 +43,27 @@ public static class WindowsIntegration
         _ = SetCurrentProcessExplicitAppUserModelID(AppUserModelId);
     }
 
-    /// <summary>Applies the Mica backdrop and a title bar that follows the theme.</summary>
+    /// <summary>Applies the backdrop when available and a themed title bar.</summary>
     public static void EnableMica(IntPtr window, bool dark)
     {
         if (!IsSupported || window == IntPtr.Zero)
         {
             return;
         }
-        var backdrop = BackdropMica;
-        _ = DwmSetWindowAttribute(
-            window,
-            DwmwaSystemBackdropType,
-            ref backdrop,
-            sizeof(int));
+        if (SupportsMica)
+        {
+            var backdrop = BackdropMica;
+            _ = DwmSetWindowAttribute(
+                window,
+                DwmwaSystemBackdropType,
+                ref backdrop,
+                sizeof(int));
+        }
+        var attribute = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)
+            ? DwmwaUseImmersiveDarkMode
+            : DwmwaUseImmersiveDarkModeEarly;
         var darkValue = dark ? 1 : 0;
-        _ = DwmSetWindowAttribute(
-            window,
-            DwmwaUseImmersiveDarkMode,
-            ref darkValue,
-            sizeof(int));
+        _ = DwmSetWindowAttribute(window, attribute, ref darkValue, sizeof(int));
     }
 
     /// <summary>Shows a toast. Failure is not fatal: the tray icon remains.</summary>

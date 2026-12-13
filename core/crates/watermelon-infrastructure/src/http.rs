@@ -180,6 +180,25 @@ impl HttpClient for ReqwestHttpClient {
         self.read_limited(url, max_bytes).await
     }
 
+    async fn final_url(&self, url: &str) -> Result<String, HttpError> {
+        let client = self.client().await?;
+        let response = client
+            .head(url)
+            .send()
+            .await
+            .map_err(|error| HttpError::Request {
+                url: url.to_string(),
+                message: error.to_string(),
+            })?;
+        if !response.status().is_success() {
+            return Err(HttpError::Status {
+                url: url.to_string(),
+                status: response.status().as_u16(),
+            });
+        }
+        Ok(response.url().to_string())
+    }
+
     async fn download_to_file(
         &self,
         url: &str,

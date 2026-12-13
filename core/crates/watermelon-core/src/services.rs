@@ -1,16 +1,22 @@
 //! Core services used at startup and by the API.
 
-use std::sync::Arc;
-
 use chrono::Utc;
 use watermelon_domain::{
     check_version, Capability, JobState, OutputRoot, OutputRootId, Profile, TaskState,
     ToolchainRecord, VersionCompatibility,
 };
-use watermelon_ports::{CoreEvent, CoreWarning, EventBus, LogEntry, LogLevel};
-use watermelon_toolchain::{InstallProgress, ToolchainManifest};
+use watermelon_ports::{CoreEvent, CoreWarning, LogEntry, LogLevel};
+use watermelon_toolchain::{InstallProgress, ProgressSink, ToolchainManifest};
 
 use crate::context::{CoreContext, ToolchainState};
+
+/// Format of the installer readiness marker.
+///
+/// The marker is `2|<set_id>`. The installer only skips its toolchain step when
+/// the marker has this format and the referenced set still has a manifest, so a
+/// marker left by an older build or a removed set cannot hide a missing
+/// toolchain.
+const READY_MARKER_VERSION: &str = "2";
 
 /// Creates the default profile and output root when the database is empty.
 pub async fn ensure_defaults(context: &CoreContext) -> Result<(), String> {
@@ -69,10 +75,11 @@ pub async fn ensure_defaults(context: &CoreContext) -> Result<(), String> {
 /// Checks whether the engine version in a toolchain set is inside the range the
 /// adapter was built for.
 ///
-/// The toolchain channel moves independently of the application. A version
-/// below the minimum lacks features the adapter calls; a version above the
-/// tested one has behavior the adapter was never validated against. Both are
-/// rejected before a set is installed or activated.
+/// The toolchain resolves the newest upstream releases, so the installed engine
+/// can be newer than the build the adapter was validated against. A version
+/// below the minimum lacks features the adapter calls and is rejected; a newer
+/// version is accepted with a warning, because blocking it would deny upstream
+/// fixes and tie the toolchain to application releases.
 pub fn toolchain_compatibility(
     context: &CoreContext,
     manifest: &ToolchainManifest,
@@ -101,13 +108,37 @@ pub fn toolchain_compatibility(
     )
 }
 
-/// The YouTube extractor cannot produce video formats without the JavaScript
-/// challenge solver that ships as the `yt-dlp-ejs` package. A set without it is
-/// rejected instead of failing later with "requested format is not available".
-const EJS_PACKAGE: &str = "yt-dlp-ejs";
+/// Emits the warning for a set that is newer than the validated version.
+fn warn_untested(context: &CoreContext, compatibility: &VersionCompatibility) {
+    if !compatibility.is_untested() {
+        return;
+    }
+    context.logger.log(
+        LogEntry::new(
+            LogLevel::Warn,
+            "toolchain",
+            "toolchain is outside the validated range",
+        )
+        .field("code", compatibility.code())
+        .field("detail", compatibility.message()),
+    );
+    context.events.publish(CoreEvent::Warning(CoreWarning {
+        code: compatibility.code().to_string(),
+        message: compatibility.message(),
+    }));
+}
 
-fn toolchain_has_ejs(manifest: &ToolchainManifest) -> bool {
-    manifest.python_package(EJS_PACKAGE).is_some()
+/// Rejects a set below the minimum and warns about a newer one.
+fn check_gate(context: &CoreContext, compatibility: &VersionCompatibility) -> Result<(), String> {
+    if !compatibility.is_supported() {
+        return Err(format!(
+            "{}: {}",
+            compatibility.code(),
+            compatibility.message()
+        ));
+    }
+    warn_untested(context, compatibility);
+    Ok(())
 }
 
 /// Loads the active toolchain record and resolves its paths.
@@ -120,18 +151,36 @@ pub async fn load_active_toolchain(
         .await
         .map_err(|error| error.to_string())?
     else {
+        clear_ready_marker(context);
         return Ok(None);
     };
 
-    let manifest: ToolchainManifest =
-        serde_json::from_str(&record.manifest_json).map_err(|error| error.to_string())?;
+    let manifest: ToolchainManifest = match serde_json::from_str(&record.manifest_json) {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            // A record written by an older build may not match the current
+            // manifest shape. It cannot be activated, so the core starts
+            // without a toolchain and the next install replaces it.
+            context.logger.log(
+                LogEntry::new(
+                    LogLevel::Warn,
+                    "toolchain",
+                    "active toolchain record is unreadable",
+                )
+                .field("set_id", record.set_id.clone())
+                .field("error", error.to_string()),
+            );
+            clear_ready_marker(context);
+            return Ok(None);
+        }
+    };
     let compatibility = toolchain_compatibility(context, &manifest);
-    if !compatibility.is_compatible() {
+    if !compatibility.is_supported() {
         context.logger.log(
             LogEntry::new(
                 LogLevel::Error,
                 "toolchain",
-                "active toolchain is not compatible with this application",
+                "active toolchain is not supported by this application",
             )
             .field("code", compatibility.code())
             .field("detail", compatibility.message()),
@@ -140,25 +189,11 @@ pub async fn load_active_toolchain(
             code: compatibility.code().to_string(),
             message: compatibility.message(),
         }));
+        clear_ready_marker(context);
         return Ok(None);
     }
-    if !toolchain_has_ejs(&manifest) {
-        context.logger.log(
-            LogEntry::new(
-                LogLevel::Error,
-                "toolchain",
-                "active toolchain has no JavaScript challenge solver",
-            )
-            .field("code", "toolchain.ejs_missing"),
-        );
-        context.events.publish(CoreEvent::Warning(CoreWarning {
-            code: "toolchain.ejs_missing".to_string(),
-            message:
-                "the active toolchain does not include yt-dlp-ejs; install the current toolchain"
-                    .to_string(),
-        }));
-        return Ok(None);
-    }
+    warn_untested(context, &compatibility);
+
     let resolver = context.toolchain.resolver();
     let Some((paths, capabilities)) = resolver.resolve(&record.set_id, &manifest) else {
         context.logger.log(LogEntry::new(
@@ -166,6 +201,7 @@ pub async fn load_active_toolchain(
             "toolchain",
             "active toolchain is incomplete on disk",
         ));
+        clear_ready_marker(context);
         return Ok(None);
     };
 
@@ -179,125 +215,105 @@ pub async fn load_active_toolchain(
         paths: state.paths.clone(),
         capabilities: state.capabilities.clone(),
     });
+    write_ready_marker(context, &state.set_id);
 
     Ok(Some(state))
 }
 
-/// Installs a toolchain set and activates it on success.
+/// Resolves the newest toolchain, installs it and activates it.
+///
+/// A set that already matches every upstream version is activated without
+/// downloading it again. The install mutex keeps two requests from resolving
+/// into the same scratch directory.
 pub async fn install_toolchain(
     context: &CoreContext,
-    manifest_url: &str,
-    bus: Arc<dyn EventBus>,
+    progress: ProgressSink,
 ) -> Result<ToolchainRecord, String> {
-    let progress_bus = bus.clone();
-    let sink: Arc<dyn Fn(InstallProgress) + Send + Sync> = Arc::new(move |progress| {
-        let event = match progress {
-            InstallProgress::DownloadingManifest => CoreEvent::ToolchainInstallProgress {
-                stage: "manifest".to_string(),
-                component: String::new(),
-                downloaded: 0,
-                total: 0,
-                has_total: false,
-                set_id: String::new(),
-                error: None,
-            },
-            InstallProgress::VerifyingManifest => CoreEvent::ToolchainInstallProgress {
-                stage: "verifying_manifest".to_string(),
-                component: String::new(),
-                downloaded: 0,
-                total: 0,
-                has_total: false,
-                set_id: String::new(),
-                error: None,
-            },
-            InstallProgress::DownloadingComponent {
-                component,
-                downloaded,
-                total,
-            } => CoreEvent::ToolchainInstallProgress {
-                stage: "downloading".to_string(),
-                component,
-                downloaded,
-                total,
-                has_total: total > 0,
-                set_id: String::new(),
-                error: None,
-            },
-            InstallProgress::Extracting { component } => CoreEvent::ToolchainInstallProgress {
-                stage: "extracting".to_string(),
-                component,
-                downloaded: 0,
-                total: 0,
-                has_total: false,
-                set_id: String::new(),
-                error: None,
-            },
-            InstallProgress::CreatingVenv => CoreEvent::ToolchainInstallProgress {
-                stage: "venv".to_string(),
-                component: String::new(),
-                downloaded: 0,
-                total: 0,
-                has_total: false,
-                set_id: String::new(),
-                error: None,
-            },
-            InstallProgress::InstallingPackages => CoreEvent::ToolchainInstallProgress {
-                stage: "packages".to_string(),
-                component: String::new(),
-                downloaded: 0,
-                total: 0,
-                has_total: false,
-                set_id: String::new(),
-                error: None,
-            },
-            InstallProgress::HealthChecking => CoreEvent::ToolchainInstallProgress {
-                stage: "health".to_string(),
-                component: String::new(),
-                downloaded: 0,
-                total: 0,
-                has_total: false,
-                set_id: String::new(),
-                error: None,
-            },
-            InstallProgress::Completed { set_id } => CoreEvent::ToolchainInstallProgress {
-                stage: "completed".to_string(),
-                component: String::new(),
-                downloaded: 0,
-                total: 0,
-                has_total: false,
-                set_id,
-                error: None,
-            },
-        };
-        progress_bus.publish(event);
-    });
+    let _guard = context
+        .toolchain_install
+        .try_lock()
+        .map_err(|_| "toolchain.install_in_progress".to_string())?;
 
-    let (manifest, raw, _signature) = context
-        .toolchain
-        .fetch_manifest(manifest_url)
+    if let Some(record) = context
+        .toolchain_store
+        .active()
         .await
-        .map_err(|error| error.to_string())?;
-    let compatibility = toolchain_compatibility(context, &manifest);
-    if !compatibility.is_compatible() {
-        return Err(format!(
-            "{}: {}",
-            compatibility.code(),
-            compatibility.message()
-        ));
+        .map_err(|error| error.to_string())?
+    {
+        if let Ok(manifest) = serde_json::from_str::<ToolchainManifest>(&record.manifest_json) {
+            match context.toolchain.latest_versions_fresh().await {
+                Ok(latest) if latest.differs(&manifest).is_empty() => {
+                    progress(InstallProgress::HealthChecking);
+                    let activated = activate_record(context, record).await?;
+                    progress(InstallProgress::Completed {
+                        set_id: activated.set_id.clone(),
+                    });
+                    return Ok(activated);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    // The active set is usable even when the channel cannot be
+                    // reached. A metadata failure must not block an installer
+                    // run on a machine that already has working tools.
+                    context.logger.log(
+                        LogEntry::new(
+                            LogLevel::Warn,
+                            "toolchain",
+                            "toolchain update check failed; using the active set",
+                        )
+                        .field("error", error),
+                    );
+                    progress(InstallProgress::HealthChecking);
+                    let activated = activate_record(context, record).await?;
+                    progress(InstallProgress::Completed {
+                        set_id: activated.set_id.clone(),
+                    });
+                    return Ok(activated);
+                }
+            }
+        }
     }
-    if !toolchain_has_ejs(&manifest) {
-        return Err(format!(
-            "toolchain.ejs_missing: the toolchain does not include {EJS_PACKAGE}"
-        ));
+
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let resolved = match context
+        .toolchain
+        .resolve_latest(cancel.clone(), progress.clone())
+        .await
+    {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(context.toolchain.layout().work_dir());
+            return Err(error);
+        }
+    };
+    let set_id = resolved.manifest.set_id.clone();
+
+    if let Some(record) = context
+        .toolchain_store
+        .list()
+        .await
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|record| record.set_id == set_id)
+    {
+        let _ = std::fs::remove_dir_all(context.toolchain.layout().work_dir());
+        progress(InstallProgress::HealthChecking);
+        let activated = activate_record(context, record).await?;
+        progress(InstallProgress::Completed {
+            set_id: activated.set_id.clone(),
+        });
+        return Ok(activated);
     }
+
+    let compatibility = toolchain_compatibility(context, &resolved.manifest);
+    if let Err(error) = check_gate(context, &compatibility) {
+        let _ = std::fs::remove_dir_all(context.toolchain.layout().work_dir());
+        return Err(error);
+    }
+
     let installed = context
         .toolchain
-        .install_manifest(
-            manifest,
-            raw,
-            tokio_util::sync::CancellationToken::new(),
-            sink,
-        )
+        .install_resolved(resolved, cancel, progress.clone())
         .await?;
 
     context
@@ -316,10 +332,22 @@ pub async fn install_toolchain(
         paths: installed.paths.clone(),
         capabilities: installed.capabilities.clone(),
     });
+    write_ready_marker(context, &installed.record.set_id);
 
-    bus.publish(CoreEvent::ToolchainChanged(installed.record.clone()));
+    context
+        .events
+        .publish(CoreEvent::ToolchainChanged(installed.record.clone()));
 
-    cleanup_toolchains(context).await?;
+    if let Err(error) = cleanup_toolchains(context).await {
+        context.logger.log(
+            LogEntry::new(LogLevel::Warn, "toolchain", "toolchain cleanup failed")
+                .field("error", error),
+        );
+    }
+
+    progress(InstallProgress::Completed {
+        set_id: installed.record.set_id.clone(),
+    });
 
     Ok(installed.record)
 }
@@ -328,8 +356,11 @@ pub async fn install_toolchain(
 pub async fn activate_toolchain(
     context: &CoreContext,
     set_id: &str,
-    bus: Arc<dyn EventBus>,
 ) -> Result<ToolchainRecord, String> {
+    let _guard = context
+        .toolchain_install
+        .try_lock()
+        .map_err(|_| "toolchain.install_in_progress".to_string())?;
     let records = context
         .toolchain_store
         .list()
@@ -339,27 +370,28 @@ pub async fn activate_toolchain(
         .into_iter()
         .find(|record| record.set_id == set_id)
         .ok_or_else(|| "toolchain.not_found".to_string())?;
+    activate_record(context, record).await
+}
 
+/// Health-checks a stored record, activates it and publishes the change.
+async fn activate_record(
+    context: &CoreContext,
+    record: ToolchainRecord,
+) -> Result<ToolchainRecord, String> {
+    let set_id = record.set_id.clone();
     let manifest: ToolchainManifest =
         serde_json::from_str(&record.manifest_json).map_err(|error| error.to_string())?;
     let compatibility = toolchain_compatibility(context, &manifest);
-    if !compatibility.is_compatible() {
-        return Err(format!(
-            "{}: {}",
-            compatibility.code(),
-            compatibility.message()
-        ));
-    }
-    if !toolchain_has_ejs(&manifest) {
-        return Err(format!(
-            "toolchain.ejs_missing: the toolchain does not include {EJS_PACKAGE}"
-        ));
-    }
-    let report = context.toolchain.check_installed(&manifest, set_id).await?;
+    check_gate(context, &compatibility)?;
+
+    let report = context
+        .toolchain
+        .check_installed(&manifest, &set_id)
+        .await?;
     if !report.healthy {
         context
             .toolchain_store
-            .update_health(set_id, &report.summary())
+            .update_health(&set_id, &report.summary())
             .await
             .map_err(|error| error.to_string())?;
         return Err(format!(
@@ -369,32 +401,124 @@ pub async fn activate_toolchain(
     }
 
     let resolver = context.toolchain.resolver();
-    let Some((paths, capabilities)) = resolver.resolve(set_id, &manifest) else {
+    let Some((paths, capabilities)) = resolver.resolve(&set_id, &manifest) else {
         return Err("toolchain is incomplete on disk".to_string());
     };
 
     context
         .toolchain_store
-        .activate(set_id)
+        .activate(&set_id)
         .await
         .map_err(|error| error.to_string())?;
     context
         .toolchain_store
-        .update_health(set_id, &report.summary())
+        .update_health(&set_id, &report.summary())
         .await
         .map_err(|error| error.to_string())?;
 
     *context.toolchain_state.write().await = Some(ToolchainState {
-        set_id: set_id.to_string(),
+        set_id: set_id.clone(),
         paths,
         capabilities,
     });
+    write_ready_marker(context, &set_id);
 
-    let mut activated = record.clone();
+    let mut activated = record;
     activated.active = true;
     activated.health = report.summary();
-    bus.publish(CoreEvent::ToolchainChanged(activated.clone()));
+    context
+        .events
+        .publish(CoreEvent::ToolchainChanged(activated.clone()));
     Ok(activated)
+}
+
+/// Compares the active set with the newest upstream releases.
+///
+/// Returns the component ids that changed. Nothing is downloaded: the check
+/// only reads release metadata, so it is cheap enough to run at startup.
+pub async fn check_toolchain_update(context: &CoreContext) -> Result<Option<Vec<String>>, String> {
+    let Some(record) = context
+        .toolchain_store
+        .active()
+        .await
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(None);
+    };
+    let manifest: ToolchainManifest = match serde_json::from_str(&record.manifest_json) {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            context.logger.log(
+                LogEntry::new(
+                    LogLevel::Warn,
+                    "toolchain",
+                    "toolchain record is unreadable",
+                )
+                .field("set_id", record.set_id.clone())
+                .field("error", error.to_string()),
+            );
+            return Ok(None);
+        }
+    };
+    let latest = context.toolchain.latest_versions().await?;
+    let changed = latest.differs(&manifest);
+    Ok(if changed.is_empty() {
+        None
+    } else {
+        Some(changed)
+    })
+}
+
+/// Converts an installation step into a core event.
+pub fn install_progress_event(progress: InstallProgress) -> CoreEvent {
+    let (stage, component, downloaded, total, has_total, set_id) = match progress {
+        InstallProgress::Resolving => ("resolving", String::new(), 0, 0, false, String::new()),
+        InstallProgress::DownloadingComponent {
+            component,
+            downloaded,
+            total,
+        } => (
+            "downloading",
+            component,
+            downloaded,
+            total,
+            total > 0,
+            String::new(),
+        ),
+        InstallProgress::Extracting { component } => {
+            ("extracting", component, 0, 0, false, String::new())
+        }
+        InstallProgress::CreatingVenv => ("venv", String::new(), 0, 0, false, String::new()),
+        InstallProgress::InstallingPackages => {
+            ("packages", String::new(), 0, 0, false, String::new())
+        }
+        InstallProgress::HealthChecking => ("health", String::new(), 0, 0, false, String::new()),
+        InstallProgress::Completed { set_id } => ("completed", String::new(), 0, 0, false, set_id),
+    };
+    CoreEvent::ToolchainInstallProgress {
+        stage: stage.to_string(),
+        component,
+        downloaded,
+        total,
+        has_total,
+        set_id,
+        error: None,
+    }
+}
+
+/// Writes the marker the installer uses to skip a second download.
+fn write_ready_marker(context: &CoreContext, set_id: &str) {
+    let root = context.data_dir.join("toolchain");
+    if std::fs::create_dir_all(&root).is_err() {
+        return;
+    }
+    let content = format!("{READY_MARKER_VERSION}|{set_id}");
+    let _ = std::fs::write(root.join(".ready"), content);
+}
+
+/// Removes a marker that no longer describes a usable set.
+fn clear_ready_marker(context: &CoreContext) {
+    let _ = std::fs::remove_file(context.data_dir.join("toolchain").join(".ready"));
 }
 
 /// Removes sets that no job references, keeping the configured number.

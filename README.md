@@ -6,10 +6,13 @@ renders state and sends commands over a typed IPC channel.
 
 ## Requirements
 
-- Windows 11 22H2 (build 22621) or newer, x64
+- Windows 10 1809 (build 17763) or newer, x64
 - Rust stable (MSVC toolchain)
 - .NET SDK 10
 - Visual Studio Build Tools with the C++ workload (Rust linker)
+
+.NET 10 supports Windows 10 1809 on the Long-Term Servicing and Enterprise
+editions; the installer refuses older builds.
 
 ## Build
 
@@ -115,53 +118,33 @@ so those items download the best available quality per item.
 
 ## Toolchain
 
-Watermelon installs and verifies its own toolchain: a standalone Python
-runtime, yt-dlp, yt-dlp-ejs, curl_cffi, mutagen, Deno, aria2c, ffmpeg and
-ffprobe. The manifest is signed with Ed25519 and every artifact is verified by
-SHA-256 before use.
+Watermelon resolves and installs the newest release of every download tool:
+Python from `astral-sh/python-build-standalone`, FFmpeg from
+`GyanD/codexffmpeg`, Deno from `denoland/deno`, aria2 from `aria2/aria2` and
+the Python packages (yt-dlp, yt-dlp-ejs, curl_cffi, mutagen and their
+dependencies) from PyPI. Versions are never pinned by the application, so the
+toolchain moves independently of application releases.
 
-The toolchain is published in two parts. Every set is uploaded once under an
-immutable tag derived from its content addressed id. The stable `toolchain` tag
-carries only the signed manifest and acts as a pointer to the newest set. An
-application release never moves the toolchain channel, an older set stays
-downloadable for rollback, and a published set can never change underneath a
-running application.
+The installer downloads the tools and installs them before the application is
+started. Reinstalling or upgrading skips the download when a ready toolchain is
+already present. The Settings page shows the active set and has an Update tools
+button that resolves and installs a newer set on demand.
+
+Every artifact digest is recorded in the manifest and verified again before it
+is unpacked. Python archives and Deno builds are additionally checked against
+the checksum file their release publishes. Python wheels are resolved by `pip`
+with the real target interpreter and installed offline from the downloaded
+files.
 
 The application checks the installed yt-dlp version against the range it was
-built for. A set below the minimum or above the tested version is rejected
-before installation or activation, so the channel cannot silently introduce
-behavior the adapter was never validated against. A set without `yt-dlp-ejs` is
-rejected as incomplete.
-
-YouTube serves video streams only after its JavaScript challenge is solved.
-The solver ships inside the toolchain as `yt-dlp-ejs` and runs on the bundled
-Deno; the adapter refuses remote component downloads, so a job never fetches
-code at runtime.
-
-The manifest URL is configurable in Settings and defaults to the channel
-compiled into the binary.
-
-### Publishing the toolchain
-
-```powershell
-./scripts/fetch-toolchain.ps1 -Update
-./scripts/publish-toolchain.ps1 -Upload
-```
-
-`fetch-toolchain.ps1` downloads the pinned components, resolves the Python
-wheels with the real target interpreter and writes `scripts/toolchain-lock.json`
-plus the normalized archives. The lock is the source of truth: a normal run
-only verifies that the artifacts still match it, and `-Update` is the only way
-to move versions. Python packages are pinned to exact versions, including
-`pysocks`, which yt-dlp needs for SOCKS proxies.
-
-`publish-toolchain.ps1` turns the lock into a signed manifest, uploads the
-artifacts to the immutable set release and updates the `toolchain` pointer with
-the manifest and its signature.
+built for. A set below the minimum is rejected; a newer version is accepted
+with a warning, because blocking it would deny upstream fixes. A health check
+runs the exact options the adapter passes, so an upstream option change fails
+at install time instead of during a download.
 
 The signing key is never committed. It lives in `secrets/`, which is excluded
 from version control; keep a copy outside the machine, because losing it means
-published manifests no longer verify in shipped binaries.
+published update manifests no longer verify in shipped binaries.
 
 ### Publishing the application
 
@@ -183,12 +166,12 @@ the application polls for updates.
 - `core/crates/watermelon-application` - job factory and finalizer
 - `core/crates/watermelon-infrastructure` - SQLite, files, HTTP, secrets, logs
 - `core/crates/watermelon-platform` - Windows process and path integration
-- `core/crates/watermelon-toolchain` - signed toolchain installation
+- `core/crates/watermelon-toolchain` - live toolchain resolution and installation
 - `core/crates/watermelon-ipc` - framing, server, client
 - `core/crates/watermelon-core` - scheduler, services, API
 - `desktop/` - Avalonia application and CoreClient
 - `installer/` - Inno Setup script
-- `scripts/` - release build, toolchain publishing, notices
+- `scripts/` - release build and notices
 
 ## License
 

@@ -1,11 +1,11 @@
 //! Tool version comparison.
 //!
-//! The toolchain channel can move independently of the application, so the
-//! application must decide whether an installed engine is still inside the
-//! range it was built for. A version below the minimum lacks features the
-//! adapter relies on; a version above the tested one has behavior the adapter
-//! was never validated against. Both are rejected instead of failing later in
-//! the middle of a download.
+//! The toolchain resolves the newest published release of every tool at install
+//! time, so an installed engine can be newer than the build the adapter was
+//! validated against. A version below the minimum lacks features the adapter
+//! relies on and is rejected. A newer version is accepted: blocking it would
+//! deny the user upstream fixes and would tie the toolchain to application
+//! releases, which the channel must not do.
 
 use std::cmp::Ordering;
 
@@ -70,8 +70,18 @@ pub enum VersionCompatibility {
 }
 
 impl VersionCompatibility {
-    pub fn is_compatible(&self) -> bool {
-        matches!(self, Self::Compatible)
+    /// Whether the toolchain may be installed and used.
+    ///
+    /// Only a version below the supported minimum is rejected. A newer or
+    /// unparsable version keeps working; the adapter reports it as a warning
+    /// instead of refusing the update.
+    pub fn is_supported(&self) -> bool {
+        !matches!(self, Self::TooOld { .. })
+    }
+
+    /// Whether the version differs from the one the adapter was validated on.
+    pub fn is_untested(&self) -> bool {
+        matches!(self, Self::Untested { .. } | Self::Unreadable { .. })
     }
 
     pub fn code(&self) -> &'static str {
@@ -90,10 +100,10 @@ impl VersionCompatibility {
                 "installed version {installed} is below the supported minimum {minimum}"
             ),
             Self::Untested { installed, tested } => format!(
-                "installed version {installed} is newer than the tested version {tested}; update the application"
+                "installed version {installed} is newer than the validated version {tested}; it is used as is"
             ),
             Self::Unreadable { installed } => {
-                format!("installed version `{installed}` cannot be compared")
+                format!("installed version `{installed}` cannot be compared; it is used as is")
             }
         }
     }

@@ -24,10 +24,10 @@ use watermelon_infrastructure::{
 };
 use watermelon_ipc::{pipe_name, CoreEventBus, IpcServer};
 use watermelon_platform::{
-    DpapiCookieVault, InstanceLock, TemporaryCookieFiles, WindowsProcessRunner,
+    version_string, DpapiCookieVault, InstanceLock, TemporaryCookieFiles, WindowsProcessRunner,
 };
 use watermelon_ports::{EventBus, Logger, SettingsStore};
-use watermelon_toolchain::ToolchainManager;
+use watermelon_toolchain::{InstallProgress, ProgressSink, ToolchainManager};
 
 #[derive(Parser, Debug)]
 #[command(name = "watermelon-daemon", about = "Watermelon core daemon")]
@@ -39,6 +39,10 @@ struct Arguments {
     /// Runs with the simulation engine instead of yt-dlp.
     #[arg(long, default_value_t = false)]
     simulate: bool,
+
+    /// Resolves and installs the newest toolchain, then exits.
+    #[arg(long, default_value_t = false)]
+    install_toolchain: bool,
 }
 
 #[tokio::main]
@@ -136,6 +140,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
 
     let context = Arc::new(CoreContext {
         data_dir: data_dir.clone(),
+        os: version_string(),
         settings: store.clone(),
         settings_cache,
         fs,
@@ -149,6 +154,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
         engines,
         toolchain,
         toolchain_state: Arc::new(tokio::sync::RwLock::new(None)),
+        toolchain_install: tokio::sync::Mutex::new(()),
         network,
         finalizer,
         progress: progress.clone(),
@@ -165,6 +171,14 @@ async fn run(arguments: Arguments) -> Result<(), String> {
     services::load_active_toolchain(&context).await?;
     services::recover_interrupted(&context).await?;
 
+    if arguments.install_toolchain {
+        let sink: ProgressSink = Arc::new(print_install_progress);
+        services::install_toolchain(&context, sink)
+            .await
+            .map_err(|error| format!("toolchain install failed: {error}"))?;
+        return Ok(());
+    }
+
     let cancel = CancellationToken::new();
     let scheduler = Scheduler::new(context.clone(), cancel.clone());
     let scheduler_tx = scheduler.sender();
@@ -177,7 +191,6 @@ async fn run(arguments: Arguments) -> Result<(), String> {
         scheduler_tx,
         probes.clone(),
         ipc_bus.clone(),
-        domain_bus.clone(),
         updates,
         cancel.clone(),
     ));
@@ -212,6 +225,36 @@ async fn run(arguments: Arguments) -> Result<(), String> {
     let scheduler_task = tokio::spawn(async move { scheduler.run().await });
 
     let settings = context.settings_snapshot().await;
+    if settings.check_toolchain_on_start {
+        let updates_context = context.clone();
+        let updates_bus = domain_bus.clone();
+        tokio::spawn(async move {
+            match services::check_toolchain_update(&updates_context).await {
+                Ok(Some(changed)) => {
+                    updates_bus.publish(watermelon_ports::CoreEvent::Warning(
+                        watermelon_ports::CoreWarning {
+                            code: "toolchain.update_available".to_string(),
+                            message: format!(
+                                "a newer toolchain is available: {}",
+                                changed.join(", ")
+                            ),
+                        },
+                    ));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    updates_context.logger.log(
+                        watermelon_ports::LogEntry::new(
+                            watermelon_ports::LogLevel::Debug,
+                            "toolchain",
+                            "toolchain update check failed",
+                        )
+                        .field("error", error),
+                    );
+                }
+            }
+        });
+    }
     if settings.check_updates_on_start {
         let updates_context = context.clone();
         let updates_bus = domain_bus.clone();
@@ -265,4 +308,26 @@ async fn run(arguments: Arguments) -> Result<(), String> {
     let _ = mpsc::channel::<()>(1);
 
     Ok(())
+}
+
+/// Prints one machine readable progress line for the installer.
+///
+/// The installer parses `WM_TOOLCHAIN|stage|component|downloaded|total` and
+/// renders it as a progress bar. Keeping the format here means the installer
+/// does not need to know anything about the resolution steps.
+fn print_install_progress(progress: InstallProgress) {
+    let (stage, component, downloaded, total) = match progress {
+        InstallProgress::Resolving => ("resolving", String::new(), 0, 0),
+        InstallProgress::DownloadingComponent {
+            component,
+            downloaded,
+            total,
+        } => ("downloading", component, downloaded, total),
+        InstallProgress::Extracting { component } => ("extracting", component, 0, 0),
+        InstallProgress::CreatingVenv => ("venv", String::new(), 0, 0),
+        InstallProgress::InstallingPackages => ("packages", String::new(), 0, 0),
+        InstallProgress::HealthChecking => ("health", String::new(), 0, 0),
+        InstallProgress::Completed { set_id } => ("completed", set_id, 0, 0),
+    };
+    println!("WM_TOOLCHAIN|{stage}|{component}|{downloaded}|{total}");
 }

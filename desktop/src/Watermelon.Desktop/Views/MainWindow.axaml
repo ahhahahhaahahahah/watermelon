@@ -56,10 +56,6 @@
                   Command="{Binding NavigateCommand}" CommandParameter="library">
             <TextBlock Text="{loc:Loc nav.library}" />
           </Button>
-          <Button Classes="nav" Classes.active="{Binding CurrentKey, Converter={StaticResource Equals}, ConverterParameter=tools}"
-                  Command="{Binding NavigateCommand}" CommandParameter="tools">
-            <TextBlock Text="{loc:Loc nav.tools}" />
-          </Button>
           <Button Classes="nav" Classes.active="{Binding CurrentKey, Converter={StaticResource Equals}, ConverterParameter=settings}"
                   Command="{Binding NavigateCommand}" CommandParameter="settings">
             <TextBlock Text="{loc:Loc nav.settings}" />
@@ -108,9 +104,6 @@
           </DataTemplate>
           <DataTemplate DataType="vm:LibraryViewModel">
             <views:LibraryView />
-          </DataTemplate>
-          <DataTemplate DataType="vm:ToolsViewModel">
-            <views:ToolsView />
           </DataTemplate>
           <DataTemplate DataType="vm:SettingsViewModel">
             <views:SettingsView />

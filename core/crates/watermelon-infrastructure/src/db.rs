@@ -2,7 +2,7 @@
 //!
 //! One connection owned by a mutex keeps writes serialized. WAL mode allows the
 //! UI to read while a task writes, and the schema is created in its final form:
-//! the project is in closed development and does not carry migrations.
+//! a database from another schema version is recreated, not upgraded.
 
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
@@ -10,8 +10,8 @@ use std::sync::{Mutex, MutexGuard};
 use rusqlite::Connection;
 use watermelon_ports::StoreError;
 
-/// Current schema version. A database created by an older build is discarded:
-/// the project is in closed development and does not carry migrations.
+/// Current schema version. A database created with another version is discarded:
+/// the project is in closed development and recreates its schema.
 const SCHEMA_VERSION: i64 = 3;
 
 pub struct Database {

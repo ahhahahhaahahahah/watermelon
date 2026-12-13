@@ -241,9 +241,9 @@ pub fn settings_to_dto(settings: &AppSettings) -> SettingsDto {
             watermelon_domain::Language::Russian => "russian",
         }
         .to_string(),
-        toolchain_manifest_url: settings.toolchain_manifest_url.clone(),
         update_manifest_url: settings.update_manifest_url.clone(),
         check_updates_on_start: settings.check_updates_on_start,
+        check_toolchain_on_start: settings.check_toolchain_on_start,
         keep_toolchain_sets: settings.keep_toolchain_sets,
         log_retention_days: settings.log_retention_days,
         default_output_root_id: settings
@@ -385,17 +385,13 @@ pub fn settings_from_dto(dto: &SettingsDto) -> AppSettings {
             "russian" => watermelon_domain::Language::Russian,
             _ => watermelon_domain::Language::System,
         },
-        toolchain_manifest_url: if dto.toolchain_manifest_url.is_empty() {
-            AppSettings::default().toolchain_manifest_url
-        } else {
-            dto.toolchain_manifest_url.clone()
-        },
         update_manifest_url: if dto.update_manifest_url.is_empty() {
             AppSettings::default().update_manifest_url
         } else {
             dto.update_manifest_url.clone()
         },
         check_updates_on_start: dto.check_updates_on_start,
+        check_toolchain_on_start: dto.check_toolchain_on_start,
         keep_toolchain_sets: dto.keep_toolchain_sets.max(1),
         log_retention_days: dto.log_retention_days.max(1),
         default_output_root: dto.default_output_root_id.parse().ok(),

@@ -3,13 +3,19 @@ param()
 # Generates THIRD-PARTY-NOTICES.md from the real dependency graphs.
 #
 # Rust dependencies are read from `cargo metadata`, NuGet packages from the
-# project files through `dotnet list package`, and the managed toolchain from a
-# fixed table that mirrors the manifest published by publish-toolchain.ps1.
+# project files through `dotnet list package`, and the managed toolchain from
+# the resolution policy. Tool versions are resolved at install time, so the
+# toolchain table lists the upstream channels instead of pinned versions.
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'common.ps1')
 $output = Join-Path $root 'THIRD-PARTY-NOTICES.md'
+
+function Get-NormalizedName([string]$Name) {
+    # PEP 503 normalization: comparisons must not depend on `-`, `_` or `.`.
+    return ($Name.ToLowerInvariant() -replace '[-_.]+', '-')
+}
 
 $lines = New-Object System.Collections.Generic.List[string]
 $lines.Add('# Third-party notices')
@@ -21,21 +27,57 @@ $lines.Add('')
 
 $lines.Add('## Managed toolchain')
 $lines.Add('')
-$lines.Add('The table is generated from `scripts/toolchain-lock.json`, so it always')
-$lines.Add('matches the exact set the application installs.')
+$lines.Add('The application resolves the newest release of every tool from its official')
+$lines.Add('channel at install time. The table lists the channels, not pinned versions.')
 $lines.Add('')
-$lines.Add('| Component | Version | License | Source |')
-$lines.Add('| --- | --- | --- | --- |')
-$lockPath = Join-Path $root 'scripts/toolchain-lock.json'
-if (-not (Test-Path $lockPath)) {
-    throw "toolchain lock not found: $lockPath"
+$lines.Add('| Component | Source | License |')
+$lines.Add('| --- | --- | --- |')
+$policyPath = Join-Path $root 'core/crates/watermelon-toolchain/policy.json'
+if (-not (Test-Path $policyPath)) {
+    throw "toolchain policy not found: $policyPath"
 }
-$lock = Get-Content -Path $lockPath -Raw | ConvertFrom-Json
-foreach ($component in $lock.components) {
-    $lines.Add("| $($component.id) | $($component.version) | $($component.license) | $($component.source_url) |")
+$policy = Get-Content -Path $policyPath -Raw | ConvertFrom-Json
+foreach ($key in @('python', 'ffmpeg', 'deno', 'aria2')) {
+    $entry = $policy.$key
+    $lines.Add("| $($entry.id) | $($entry.source_url) | $($entry.license) |")
 }
-foreach ($package in $lock.packages) {
-    $lines.Add("| $($package.id) | $($package.version) | $($package.license) | $($package.source_url) |")
+$lines.Add('')
+$lines.Add('Python packages are resolved from PyPI to the newest stable release:')
+$lines.Add('')
+$lines.Add('| Package | Source | License |')
+$lines.Add('| --- | --- | --- |')
+$licenses = @{}
+foreach ($property in $policy.license_overrides.PSObject.Properties) {
+    $licenses[(Get-NormalizedName $property.Name)] = $property.Value
+}
+$sources = @{}
+foreach ($property in $policy.source_overrides.PSObject.Properties) {
+    $sources[(Get-NormalizedName $property.Name)] = $property.Value
+}
+# The top-level requirements and every package with a declared override are
+# listed: a transitive dependency that pip resolves is still installed and must
+# appear in the notices.
+$packages = New-Object System.Collections.Generic.List[string]
+$seen = @{}
+foreach ($name in $policy.requirements) {
+    $normalized = Get-NormalizedName $name
+    if (-not $seen.ContainsKey($normalized)) {
+        $seen[$normalized] = $true
+        $packages.Add($name)
+    }
+}
+foreach ($property in $policy.license_overrides.PSObject.Properties) {
+    $normalized = Get-NormalizedName $property.Name
+    if (-not $seen.ContainsKey($normalized)) {
+        $seen[$normalized] = $true
+        $packages.Add($property.Name)
+    }
+}
+foreach ($name in $packages) {
+    $normalized = Get-NormalizedName $name
+    $license = if ($licenses.ContainsKey($normalized)) { $licenses[$normalized] } else { 'see repository' }
+    $source = if ($sources.ContainsKey($normalized)) { $sources[$normalized] } else { 'https://pypi.org' }
+    $lines.Add("| $name | $source | $license |")
 }
 $lines.Add('')
 

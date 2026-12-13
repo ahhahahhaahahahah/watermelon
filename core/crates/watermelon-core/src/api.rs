@@ -27,11 +27,10 @@ use watermelon_ipc::proto::{
     ToolchainListDto,
 };
 use watermelon_ipc::{CoreEventBus, RequestHandler};
-use watermelon_ports::{CoreEvent, EventBus, LogEntry, LogLevel};
+use watermelon_ports::{CoreEvent, LogEntry, LogLevel};
 use watermelon_toolchain::ToolchainManifest;
 
 use crate::context::CoreContext;
-use crate::events::DomainEventBus;
 use crate::mapping;
 use crate::network::{active_jar_id, ProxyPasswordUpdate};
 use crate::probe::ProbeService;
@@ -48,7 +47,6 @@ pub struct ApiService {
     scheduler: mpsc::Sender<SchedulerCommand>,
     probes: Arc<ProbeService>,
     bus: Arc<CoreEventBus>,
-    domain_bus: Arc<DomainEventBus>,
     updates: Arc<UpdateService>,
     shutdown: CancellationToken,
     idempotency: Mutex<HashMap<String, JobId>>,
@@ -61,7 +59,6 @@ impl ApiService {
         scheduler: mpsc::Sender<SchedulerCommand>,
         probes: Arc<ProbeService>,
         bus: Arc<CoreEventBus>,
-        domain_bus: Arc<DomainEventBus>,
         updates: Arc<UpdateService>,
         shutdown: CancellationToken,
     ) -> Self {
@@ -70,7 +67,6 @@ impl ApiService {
             scheduler,
             probes,
             bus,
-            domain_bus,
             updates,
             shutdown,
             idempotency: Mutex::new(HashMap::new()),
@@ -374,15 +370,9 @@ impl RequestHandler for ApiService {
             request::Kind::ToolsList(_) => {
                 Self::ok(response::Kind::Tools(self.toolchain_list().await))
             }
-            request::Kind::ToolsInstall(payload) => self.tools_install(payload.manifest_url).await,
+            request::Kind::ToolsInstall(_) => self.tools_install().await,
             request::Kind::ToolsActivate(payload) => {
-                match services::activate_toolchain(
-                    &self.context,
-                    &payload.set_id,
-                    self.domain_bus.clone(),
-                )
-                .await
-                {
+                match services::activate_toolchain(&self.context, &payload.set_id).await {
                     Ok(_) => Self::ok(response::Kind::Tools(self.toolchain_list().await)),
                     Err(error) => Self::error("toolchain.activate_failed", error),
                 }
@@ -571,7 +561,7 @@ impl ApiService {
         Self::ok(response::Kind::SystemInfo(SystemInfoDto {
             core_version: env!("CARGO_PKG_VERSION").to_string(),
             protocol_version: "1.0".to_string(),
-            os: "Windows 11".to_string(),
+            os: self.context.os.clone(),
             data_dir: data_dir.to_string_lossy().to_string(),
             database_size_bytes: database_size,
             free_disk_bytes: free_disk,
@@ -923,17 +913,14 @@ impl ApiService {
         }
     }
 
-    async fn tools_install(&self, manifest_url: String) -> Response {
-        let settings = self.context.settings_snapshot().await;
-        let url = if manifest_url.is_empty() {
-            settings.toolchain_manifest_url.clone()
-        } else {
-            manifest_url
-        };
+    async fn tools_install(&self) -> Response {
         let context = self.context.clone();
-        let bus = self.domain_bus.clone();
+        let events = context.events.clone();
         tokio::spawn(async move {
-            match services::install_toolchain(&context, &url, bus.clone()).await {
+            let sink_events = events.clone();
+            let progress: watermelon_toolchain::ProgressSink =
+                Arc::new(move |step| sink_events.publish(services::install_progress_event(step)));
+            match services::install_toolchain(&context, progress).await {
                 Ok(record) => {
                     context.logger.log(
                         LogEntry::new(LogLevel::Info, "toolchain", "toolchain installed")
@@ -945,7 +932,7 @@ impl ApiService {
                         LogEntry::new(LogLevel::Error, "toolchain", "toolchain install failed")
                             .field("error", error.clone()),
                     );
-                    bus.publish(CoreEvent::ToolchainInstallProgress {
+                    events.publish(CoreEvent::ToolchainInstallProgress {
                         stage: "failed".to_string(),
                         component: String::new(),
                         downloaded: 0,
@@ -1138,7 +1125,7 @@ impl ApiService {
         let payload = serde_json::json!({
             "core_version": env!("CARGO_PKG_VERSION"),
             "protocol_version": "1.0",
-            "os": std::env::consts::OS,
+            "os": self.context.os,
             "arch": std::env::consts::ARCH,
             "data_dir": self.context.data_dir.to_string_lossy(),
             "uptime_seconds": self.started_at.elapsed().as_secs(),

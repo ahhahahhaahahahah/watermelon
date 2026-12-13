@@ -29,11 +29,11 @@ const STDERR_TAIL_LINES: usize = 80;
 /// limit is far too small for that, so yt-dlp calls get a larger one.
 const MAX_JSON_LINE_BYTES: usize = 32 * 1024 * 1024;
 
-/// yt-dlp version the adapter is tested against.
+/// yt-dlp version the adapter is validated against.
 ///
-/// It must match the version published in the toolchain lock. The manifest
-/// declares a supported range, so an installed version below `MIN_TOOL_VERSION`
-/// is rejected and a newer one is reported as untested instead of silently
+/// The toolchain resolves the newest published release at install time, so an
+/// installed version can be newer. A version below `MIN_TOOL_VERSION` is
+/// rejected and a newer one is reported as untested instead of silently
 /// changing behavior.
 const MIN_TOOL_VERSION: &str = "2026.12.06";
 const TESTED_TOOL_VERSION: &str = "2026.12.06";

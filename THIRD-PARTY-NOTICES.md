@@ -6,26 +6,36 @@ they are not linked into the Watermelon binaries.
 
 ## Managed toolchain
 
-The table is generated from `scripts/toolchain-lock.json`, so it always
-matches the exact set the application installs.
+The application resolves the newest release of every tool from its official
+channel at install time. The table lists the channels, not pinned versions.
 
-| Component | Version | License | Source |
-| --- | --- | --- | --- |
-| python | 3.13.18 | PSF-2.0 | https://github.com/astral-sh/python-build-standalone |
-| ffmpeg | n9.1-34-g0cad0744d7-20261212 | GPL-2.0-or-later | https://github.com/BtbN/FFmpeg-Builds |
-| deno | 2.9.9 | MIT | https://github.com/denoland/deno |
-| aria2c | 1.37.0 | GPL-2.0-or-later | https://github.com/aria2/aria2 |
-| brotli | 1.2.1 | MIT | https://github.com/google/brotli |
-| certifi | 2026.11.20 | MPL-2.0 | https://github.com/certifi/python-certifi |
-| cffi | 2.1.1 | MIT | https://github.com/python-cffi/cffi |
-| curl_cffi | 0.17.1 | MIT | https://github.com/lexiforest/curl_cffi |
-| mutagen | 1.48.1 | GPL-2.0-or-later | https://github.com/quodlibet/mutagen |
-| pycparser | 3.12 | BSD-3-Clause | https://github.com/eliben/pycparser |
-| pycryptodomex | 3.24.2 | BSD-2-Clause | https://github.com/Legrandin/pycryptodome |
-| PySocks | 1.7.1 | BSD-2-Clause | https://github.com/Anorov/PySocks |
-| websockets | 17.4 | BSD-3-Clause | https://github.com/python-websockets/websockets |
-| yt-dlp | 2026.12.06 | Unlicense | https://github.com/yt-dlp/yt-dlp |
-| yt-dlp-ejs | 0.9.0 | Unlicense AND MIT AND ISC | https://github.com/yt-dlp/ejs |
+| Component | Source | License |
+| --- | --- | --- |
+| python | https://github.com/astral-sh/python-build-standalone | PSF-2.0 |
+| ffmpeg | https://github.com/GyanD/codexffmpeg | GPL-2.0-or-later |
+| deno | https://github.com/denoland/deno | MIT |
+| aria2c | https://github.com/aria2/aria2 | GPL-2.0-or-later |
+
+Python packages are resolved from PyPI to the newest stable release:
+
+| Package | Source | License |
+| --- | --- | --- |
+| yt-dlp | https://github.com/yt-dlp/yt-dlp | Unlicense |
+| yt-dlp-ejs | https://github.com/yt-dlp/ejs | Unlicense AND MIT AND ISC |
+| curl_cffi | https://github.com/lexiforest/curl_cffi | MIT |
+| mutagen | https://github.com/quodlibet/mutagen | GPL-2.0-or-later |
+| brotli | https://github.com/google/brotli | MIT |
+| certifi | https://github.com/certifi/python-certifi | MPL-2.0 |
+| pycryptodomex | https://github.com/Legrandin/pycryptodome | BSD-2-Clause |
+| websockets | https://github.com/python-websockets/websockets | BSD-3-Clause |
+| pysocks | https://github.com/Anorov/PySocks | BSD-2-Clause |
+| cffi | https://github.com/python-cffi/cffi | MIT |
+| pycparser | https://github.com/eliben/pycparser | BSD-3-Clause |
+| typing-extensions | https://github.com/python/typing_extensions | PSF-2.0 |
+| charset-normalizer | https://github.com/jawah/charset_normalizer | MIT |
+| idna | https://github.com/kjd/idna | BSD-3-Clause |
+| urllib3 | https://github.com/urllib3/urllib3 | MIT |
+| requests | https://github.com/psf/requests | Apache-2.0 |
 
 ## Rust crates
 
@@ -242,19 +252,19 @@ matches the exact set the application installs.
 | wasm-bindgen-macro-support | 0.2.130 | MIT OR Apache-2.0 |
 | wasm-bindgen-shared | 0.2.130 | MIT OR Apache-2.0 |
 | wasm-streams | 0.4.2 | MIT OR Apache-2.0 |
-| watermelon-application | 0.1.0 | MIT |
-| watermelon-cli | 0.1.0 | MIT |
-| watermelon-core | 0.1.0 | MIT |
-| watermelon-daemon | 0.1.0 | MIT |
-| watermelon-domain | 0.1.0 | MIT |
-| watermelon-engine-api | 0.1.0 | MIT |
-| watermelon-engine-fake | 0.1.0 | MIT |
-| watermelon-engine-ytdlp | 0.1.0 | MIT |
-| watermelon-infrastructure | 0.1.0 | MIT |
-| watermelon-ipc | 0.1.0 | MIT |
-| watermelon-platform | 0.1.0 | MIT |
-| watermelon-ports | 0.1.0 | MIT |
-| watermelon-toolchain | 0.1.0 | MIT |
+| watermelon-application | 0.2.0 | MIT |
+| watermelon-cli | 0.2.0 | MIT |
+| watermelon-core | 0.2.0 | MIT |
+| watermelon-daemon | 0.2.0 | MIT |
+| watermelon-domain | 0.2.0 | MIT |
+| watermelon-engine-api | 0.2.0 | MIT |
+| watermelon-engine-fake | 0.2.0 | MIT |
+| watermelon-engine-ytdlp | 0.2.0 | MIT |
+| watermelon-infrastructure | 0.2.0 | MIT |
+| watermelon-ipc | 0.2.0 | MIT |
+| watermelon-platform | 0.2.0 | MIT |
+| watermelon-ports | 0.2.0 | MIT |
+| watermelon-toolchain | 0.2.0 | MIT |
 | webpki-roots | 1.0.12 | CDLA-Permissive-2.0 |
 | web-sys | 0.3.107 | MIT OR Apache-2.0 |
 | web-time | 1.1.0 | MIT OR Apache-2.0 |
@@ -277,7 +287,7 @@ matches the exact set the application installs.
 | windows-targets | 0.52.6 | MIT OR Apache-2.0 |
 | writeable | 0.6.4 | Unicode-3.0 |
 | xattr | 1.7.0 | MIT OR Apache-2.0 |
-| xtask | 0.1.0 | MIT |
+| xtask | 0.2.0 | MIT |
 | yoke | 0.8.4 | Unicode-3.0 |
 | yoke-derive | 0.8.4 | Unicode-3.0 |
 | zerocopy | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT |
@@ -321,11 +331,13 @@ matches the exact set the application installs.
 | Google.Protobuf | 3.29.3 |
 | HarfBuzzSharp | 8.3.1.3 |
 | HarfBuzzSharp.NativeAssets.Linux | 8.3.1.3 |
+| HarfBuzzSharp.NativeAssets.macOS | 8.3.1.3 |
 | HarfBuzzSharp.NativeAssets.WebAssembly | 8.3.1.3 |
 | HarfBuzzSharp.NativeAssets.Win32 | 8.3.1.3 |
 | MicroCom.Runtime | 0.11.7 |
 | SkiaSharp | 3.119.4 |
 | SkiaSharp.NativeAssets.Linux | 3.119.4 |
+| SkiaSharp.NativeAssets.macOS | 3.119.4 |
 | SkiaSharp.NativeAssets.WebAssembly | 3.119.4 |
 | SkiaSharp.NativeAssets.Win32 | 3.119.4 |
 

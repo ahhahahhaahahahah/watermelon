@@ -1,7 +1,10 @@
 //! Toolchain health checks.
 //!
 //! Every check runs a real artifact. A declared version is never trusted; the
-//! installed binary is executed and asked for its version.
+//! installed binary is executed and asked for its version. The checks also
+//! prove that the adapter can call the engine the way it does in production, so
+//! an upstream option change fails at install time instead of during a
+//! download.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -60,9 +63,11 @@ impl HealthChecker {
         program: &Path,
         args: &[&str],
         cwd: &Path,
+        path_value: &str,
     ) -> Result<String, String> {
         let spec = ProcessSpec::new(program.to_path_buf(), cwd.to_path_buf())
-            .args(args.iter().map(|value| value.to_string()));
+            .args(args.iter().map(|value| value.to_string()))
+            .env("PATH", path_value);
         let output = tokio::time::timeout(
             std::time::Duration::from_secs(120),
             self.process.run_capture(spec, CancellationToken::new()),
@@ -88,11 +93,14 @@ impl HealthChecker {
         python: &Path,
         module: &str,
         cwd: &Path,
+        path_value: &str,
     ) -> Result<String, String> {
-        let spec = ProcessSpec::new(python.to_path_buf(), cwd.to_path_buf()).args([
-            "-c".to_string(),
-            format!("import {module}; print(getattr({module}, '__version__', 'ok'))"),
-        ]);
+        let spec = ProcessSpec::new(python.to_path_buf(), cwd.to_path_buf())
+            .args([
+                "-c".to_string(),
+                format!("import {module}; print(getattr({module}, '__version__', 'ok'))"),
+            ])
+            .env("PATH", path_value);
         let output = tokio::time::timeout(
             std::time::Duration::from_secs(120),
             self.process.run_capture(spec, CancellationToken::new()),
@@ -111,9 +119,10 @@ impl HealthChecker {
     /// pass; optional components degrade capabilities instead of failing.
     pub async fn check(&self, paths: &ToolchainPaths, data_dir: &Path) -> HealthReport {
         let mut checks = Vec::new();
+        let path_value = paths.path_value();
 
         let python = self
-            .run_version(&paths.venv_python, &["--version"], data_dir)
+            .run_version(&paths.venv_python, &["--version"], data_dir, &path_value)
             .await;
         checks.push(HealthCheck {
             component: "python".to_string(),
@@ -122,7 +131,12 @@ impl HealthChecker {
         });
 
         let ytdlp = self
-            .run_version(&paths.venv_python, &["-m", "yt_dlp", "--version"], data_dir)
+            .run_version(
+                &paths.venv_python,
+                &["-m", "yt_dlp", "--version"],
+                data_dir,
+                &path_value,
+            )
             .await;
         checks.push(HealthCheck {
             component: "yt_dlp".to_string(),
@@ -130,8 +144,34 @@ impl HealthChecker {
             detail: ytdlp.unwrap_or_else(|error| error),
         });
 
+        // The adapter always passes these options. An upstream release that
+        // removes or renames one of them would fail every download, so the set
+        // is exercised here, before the toolchain is activated.
+        let ytdlp_flags = self
+            .run_version(
+                &paths.venv_python,
+                &[
+                    "-m",
+                    "yt_dlp",
+                    "--ignore-config",
+                    "--no-color",
+                    "--js-runtimes",
+                    "deno",
+                    "--no-remote-components",
+                    "--version",
+                ],
+                data_dir,
+                &path_value,
+            )
+            .await;
+        checks.push(HealthCheck {
+            component: "yt_dlp_flags".to_string(),
+            passed: ytdlp_flags.is_ok(),
+            detail: ytdlp_flags.unwrap_or_else(|error| error),
+        });
+
         let ffmpeg = self
-            .run_version(&paths.ffmpeg, &["-version"], data_dir)
+            .run_version(&paths.ffmpeg, &["-version"], data_dir, &path_value)
             .await;
         checks.push(HealthCheck {
             component: "ffmpeg".to_string(),
@@ -140,7 +180,7 @@ impl HealthChecker {
         });
 
         let ffprobe = self
-            .run_version(&paths.ffprobe, &["-version"], data_dir)
+            .run_version(&paths.ffprobe, &["-version"], data_dir, &path_value)
             .await;
         checks.push(HealthCheck {
             component: "ffprobe".to_string(),
@@ -148,7 +188,7 @@ impl HealthChecker {
             detail: ffprobe.unwrap_or_else(|error| error),
         });
 
-        let ffmpeg_functional = self.ffmpeg_functional(paths, data_dir).await;
+        let ffmpeg_functional = self.ffmpeg_functional(paths, data_dir, &path_value).await;
         checks.push(HealthCheck {
             component: "ffmpeg_functional".to_string(),
             passed: ffmpeg_functional.is_ok(),
@@ -156,7 +196,7 @@ impl HealthChecker {
         });
 
         let curl_cffi = self
-            .python_import(&paths.venv_python, "curl_cffi", data_dir)
+            .python_import(&paths.venv_python, "curl_cffi", data_dir, &path_value)
             .await;
         checks.push(HealthCheck {
             component: "curl_cffi".to_string(),
@@ -165,7 +205,7 @@ impl HealthChecker {
         });
 
         let mutagen = self
-            .python_import(&paths.venv_python, "mutagen", data_dir)
+            .python_import(&paths.venv_python, "mutagen", data_dir, &path_value)
             .await;
         checks.push(HealthCheck {
             component: "mutagen".to_string(),
@@ -178,7 +218,7 @@ impl HealthChecker {
         // format. The component name is the capability name, so the report can
         // be mapped back to `Capability::Ejs`.
         let ejs = self
-            .python_import(&paths.venv_python, "yt_dlp_ejs", data_dir)
+            .python_import(&paths.venv_python, "yt_dlp_ejs", data_dir, &path_value)
             .await;
         checks.push(HealthCheck {
             component: "ejs".to_string(),
@@ -187,7 +227,9 @@ impl HealthChecker {
         });
 
         if let Some(deno) = &paths.deno {
-            let result = self.run_version(deno, &["--version"], data_dir).await;
+            let result = self
+                .run_version(deno, &["--version"], data_dir, &path_value)
+                .await;
             checks.push(HealthCheck {
                 component: "deno".to_string(),
                 passed: result.is_ok(),
@@ -196,7 +238,9 @@ impl HealthChecker {
         }
 
         if let Some(aria2c) = &paths.aria2c {
-            let result = self.run_version(aria2c, &["--version"], data_dir).await;
+            let result = self
+                .run_version(aria2c, &["--version"], data_dir, &path_value)
+                .await;
             checks.push(HealthCheck {
                 component: "aria2c".to_string(),
                 passed: result.is_ok(),
@@ -207,6 +251,7 @@ impl HealthChecker {
         let required = [
             "python",
             "yt_dlp",
+            "yt_dlp_flags",
             "ffmpeg",
             "ffprobe",
             "ffmpeg_functional",
@@ -226,6 +271,7 @@ impl HealthChecker {
         &self,
         paths: &ToolchainPaths,
         data_dir: &Path,
+        path_value: &str,
     ) -> Result<String, String> {
         let sandbox = data_dir
             .join("health")
@@ -233,26 +279,28 @@ impl HealthChecker {
         std::fs::create_dir_all(&sandbox).map_err(|error| error.to_string())?;
         let output_file = sandbox.join("probe.mp4");
 
-        let spec = ProcessSpec::new(paths.ffmpeg.clone(), sandbox.clone()).args([
-            "-hide_banner".to_string(),
-            "-loglevel".to_string(),
-            "error".to_string(),
-            "-f".to_string(),
-            "lavfi".to_string(),
-            "-i".to_string(),
-            "testsrc=size=64x64:rate=10:duration=1".to_string(),
-            "-f".to_string(),
-            "lavfi".to_string(),
-            "-i".to_string(),
-            "sine=frequency=440:duration=1".to_string(),
-            "-c:v".to_string(),
-            "mpeg4".to_string(),
-            "-c:a".to_string(),
-            "aac".to_string(),
-            "-shortest".to_string(),
-            "-y".to_string(),
-            output_file.to_string_lossy().to_string(),
-        ]);
+        let spec = ProcessSpec::new(paths.ffmpeg.clone(), sandbox.clone())
+            .args([
+                "-hide_banner".to_string(),
+                "-loglevel".to_string(),
+                "error".to_string(),
+                "-f".to_string(),
+                "lavfi".to_string(),
+                "-i".to_string(),
+                "testsrc=size=64x64:rate=10:duration=1".to_string(),
+                "-f".to_string(),
+                "lavfi".to_string(),
+                "-i".to_string(),
+                "sine=frequency=440:duration=1".to_string(),
+                "-c:v".to_string(),
+                "mpeg4".to_string(),
+                "-c:a".to_string(),
+                "aac".to_string(),
+                "-shortest".to_string(),
+                "-y".to_string(),
+                output_file.to_string_lossy().to_string(),
+            ])
+            .env("PATH", path_value);
 
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(180),

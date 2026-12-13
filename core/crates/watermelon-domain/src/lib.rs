@@ -47,8 +47,8 @@ pub use options::{
 pub use profile::Profile;
 pub use progress::{JobProgress, TaskProgress, TransferPhase};
 pub use settings::{
-    default_toolchain_manifest_url, default_update_manifest_url, AppSettings, Language, OutputRoot,
-    ThemeMode, REPOSITORY_FROM_ENV, REPOSITORY_SLUG, TOOLCHAIN_RELEASE_TAG,
+    default_update_manifest_url, AppSettings, Language, OutputRoot, ThemeMode, REPOSITORY_FROM_ENV,
+    REPOSITORY_SLUG,
 };
 pub use state::{JobState, TaskState};
 pub use task::Task;

@@ -4,11 +4,13 @@ param(
     [switch]$SkipBuild
 )
 
-# Builds and publishes an application release.
+# Publishes an application release.
 #
-# The installer is built from the current sources, hashed, described by a signed
-# update manifest and uploaded together with that manifest. The release is the
-# latest one, which is where the application looks for updates.
+# Every release is immutable: the tag is derived from the workspace version and
+# a tag that already exists is never overwritten. The installer is built from
+# the current sources, hashed, described by a signed update manifest and
+# uploaded together with that manifest. The release is marked latest, which is
+# where the application looks for updates.
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -26,25 +28,28 @@ if ([string]::IsNullOrEmpty($Notes)) {
     $Notes = "Watermelon $Version"
 }
 
-if (-not $SkipBuild) {
-    & (Join-Path $PSScriptRoot 'build.ps1')
-    if ($LASTEXITCODE -ne 0) { throw 'build failed' }
-}
-
-$installer = Join-Path $root "dist/Watermelon-$Version-Setup.exe"
-if (-not (Test-Path $installer)) { throw "installer not found: $installer" }
-
+$tag = "v$Version"
 $gh = Resolve-GitHubCli
 $repository = Get-GitHubRepositorySlug $gh
 if (-not $repository) {
     throw 'cannot resolve the repository; authenticate gh first'
 }
+if (Test-GitHubRelease -Gh $gh -Tag $tag) {
+    throw "release $tag already exists; bump the workspace version before publishing"
+}
+
+if (-not $SkipBuild) {
+    & (Join-Path $PSScriptRoot 'build.ps1') -Version $Version
+}
+
+$installer = Join-Path $root "dist/Watermelon-$Version-Setup.exe"
+if (-not (Test-Path $installer)) { throw "installer not found: $installer" }
 
 $fileName = Split-Path -Leaf $installer
 $manifest = [ordered]@{
     format = 1
     version = $Version
-    url = "https://github.com/$repository/releases/download/v$Version/$fileName"
+    url = "https://github.com/$repository/releases/download/$tag/$fileName"
     sha256 = (Get-Sha256 $installer)
     size = (Get-Item $installer).Length
     notes = $Notes
@@ -62,15 +67,10 @@ if (-not (Test-Path $xtask)) { throw 'xtask is not built; run cargo build --rele
 & $xtask sign-manifest $manifestPath $signingKey
 if ($LASTEXITCODE -ne 0) { throw 'manifest signing failed' }
 
-$tag = "v$Version"
-if (Test-GitHubRelease -Gh $gh -Tag $tag) {
-    $upload = Invoke-GitHubCommand -Gh $gh -CommandArguments @('release', 'upload', $tag, $installer, $manifestPath, "$manifestPath.sig", '--clobber')
-    if ($upload.ExitCode -ne 0) { throw "release upload failed: $($upload.Output)" }
-    $edit = Invoke-GitHubCommand -Gh $gh -CommandArguments @('release', 'edit', $tag, '--latest')
-    if ($edit.ExitCode -ne 0) { throw "release latest flag failed: $($edit.Output)" }
-} else {
-    $create = Invoke-GitHubCommand -Gh $gh -CommandArguments @('release', 'create', $tag, $installer, $manifestPath, "$manifestPath.sig", '--title', "Watermelon $Version", '--notes', $Notes, '--latest')
-    if ($create.ExitCode -ne 0) { throw "release creation failed: $($create.Output)" }
-}
+$create = Invoke-GitHubCommand -Gh $gh -CommandArguments @(
+    'release', 'create', $tag, $installer, $manifestPath, "$manifestPath.sig",
+    '--title', "Watermelon $Version", '--notes', $Notes, '--latest'
+)
+if ($create.ExitCode -ne 0) { throw "release creation failed: $($create.Output)" }
 
 Write-Host "Release $tag published"

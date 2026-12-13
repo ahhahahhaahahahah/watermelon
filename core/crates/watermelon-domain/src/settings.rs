@@ -31,19 +31,6 @@ pub const REPOSITORY_SLUG: &str = match option_env!("WATERMELON_REPOSITORY") {
 /// environment of the verification tool itself.
 pub const REPOSITORY_FROM_ENV: bool = option_env!("WATERMELON_REPOSITORY").is_some();
 
-/// Release tag that holds the managed toolchain and its signed manifest.
-///
-/// The toolchain lives on its own prerelease so publishing a new application
-/// version never moves the toolchain channel, and the `latest` tag always
-/// resolves to an application release.
-pub const TOOLCHAIN_RELEASE_TAG: &str = "toolchain";
-
-pub fn default_toolchain_manifest_url() -> String {
-    format!(
-        "https://github.com/{REPOSITORY_SLUG}/releases/download/{TOOLCHAIN_RELEASE_TAG}/toolchain-manifest.json"
-    )
-}
-
 pub fn default_update_manifest_url() -> String {
     format!("https://github.com/{REPOSITORY_SLUG}/releases/latest/download/update-manifest.json")
 }
@@ -76,9 +63,11 @@ pub struct AppSettings {
     pub autostart: bool,
     pub theme: ThemeMode,
     pub language: Language,
-    pub toolchain_manifest_url: String,
     pub update_manifest_url: String,
     pub check_updates_on_start: bool,
+    /// Checks the upstream release channels for a newer toolchain on start.
+    #[serde(default = "default_true")]
+    pub check_toolchain_on_start: bool,
     pub keep_toolchain_sets: u32,
     pub log_retention_days: u32,
     pub default_output_root: Option<OutputRootId>,
@@ -97,9 +86,9 @@ impl Default for AppSettings {
             autostart: false,
             theme: ThemeMode::System,
             language: Language::System,
-            toolchain_manifest_url: default_toolchain_manifest_url(),
             update_manifest_url: default_update_manifest_url(),
             check_updates_on_start: true,
+            check_toolchain_on_start: true,
             keep_toolchain_sets: 3,
             log_retention_days: 14,
             default_output_root: None,
@@ -146,11 +135,15 @@ impl AppSettings {
                 reason: "must be between 1 and 365".to_string(),
             });
         }
-        validate_manifest_url(&self.toolchain_manifest_url, "toolchain_manifest_url")?;
         validate_manifest_url(&self.update_manifest_url, "update_manifest_url")?;
         self.network.validate()?;
         Ok(())
     }
+}
+
+/// Default for flags that are enabled unless the user turns them off.
+fn default_true() -> bool {
+    true
 }
 
 /// Manifest URLs must use HTTPS. Loopback HTTP is accepted for local release

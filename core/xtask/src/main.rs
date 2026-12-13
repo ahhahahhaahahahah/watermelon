@@ -158,7 +158,7 @@ fn verify_manifest(arguments: &[String]) -> Result<(), String> {
         .ok_or_else(|| "signature path is required".to_string())?;
     let raw = std::fs::read(file).map_err(|error| error.to_string())?;
     let signature = std::fs::read_to_string(signature_path).map_err(|error| error.to_string())?;
-    watermelon_toolchain::ToolchainSignature::verify(&raw, &signature)
+    watermelon_toolchain::ManifestSignature::verify(&raw, &signature)
         .map_err(|error| error.to_string())?;
     println!("signature verified");
     Ok(())
@@ -182,15 +182,9 @@ fn verify_config(arguments: &[String]) -> Result<(), String> {
         .iter()
         .any(|value| value == "--require-repository");
     let repository = watermelon_domain::REPOSITORY_SLUG;
-    let toolchain = watermelon_domain::default_toolchain_manifest_url();
     let update = watermelon_domain::default_update_manifest_url();
 
     println!("repository        {repository}");
-    println!(
-        "toolchain tag     {}",
-        watermelon_domain::TOOLCHAIN_RELEASE_TAG
-    );
-    println!("toolchain manifest {toolchain}");
     println!("update manifest    {update}");
     println!(
         "signing key        {}",

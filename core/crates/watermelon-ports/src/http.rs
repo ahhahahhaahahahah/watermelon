@@ -27,6 +27,11 @@ pub enum HttpError {
 pub trait HttpClient: Send + Sync {
     async fn get_text(&self, url: &str, max_bytes: u64) -> Result<String, HttpError>;
     async fn get_bytes(&self, url: &str, max_bytes: u64) -> Result<Vec<u8>, HttpError>;
+    /// Returns the final URL after redirects, without downloading the body.
+    ///
+    /// Release channels use it to follow `releases/latest` to the tag page
+    /// without the GitHub API, whose anonymous quota is shared per address.
+    async fn final_url(&self, url: &str) -> Result<String, HttpError>;
     async fn download_to_file(
         &self,
         url: &str,

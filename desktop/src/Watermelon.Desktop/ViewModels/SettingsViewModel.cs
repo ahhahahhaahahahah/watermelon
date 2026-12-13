@@ -9,12 +9,16 @@ using Watermelon.Ipc.V1;
 namespace Watermelon.Desktop.ViewModels;
 
 /// <summary>
-/// Settings page: typed limits, appearance, language, folders, network and
-/// updates.
+/// Settings page: typed limits, appearance, language, folders, network,
+/// download tools and application updates.
 ///
 /// Validation happens in the core; the page shows the returned error code and
 /// keeps the previous settings untouched. Secrets are write-only: the page
 /// receives only the fact that a password exists, never the value.
+///
+/// The toolchain is not configured with a URL: the core resolves the newest
+/// release of every tool from its upstream channel. The page only triggers the
+/// update and renders the progress the core reports.
 /// </summary>
 public sealed partial class SettingsViewModel : ViewModelBase
 {
@@ -22,6 +26,12 @@ public sealed partial class SettingsViewModel : ViewModelBase
 
     private readonly CoreHostService _host;
     private readonly ThemeService _themeService;
+
+    // Fields the settings page does not edit are still round-tripped: a save
+    // must never reset a value that another page or the core owns.
+    private uint _keepToolchainSets = 3;
+    private uint _logRetentionDays = 14;
+    private string _defaultOutputRootId = string.Empty;
 
     [ObservableProperty]
     private uint _maxConcurrentTasks = 3;
@@ -48,13 +58,13 @@ public sealed partial class SettingsViewModel : ViewModelBase
     private bool _checkUpdates = true;
 
     [ObservableProperty]
+    private bool _checkToolchain = true;
+
+    [ObservableProperty]
     private string _theme = "system";
 
     [ObservableProperty]
     private string _language = "system";
-
-    [ObservableProperty]
-    private string _toolchainManifestUrl = string.Empty;
 
     [ObservableProperty]
     private string _updateManifestUrl = string.Empty;
@@ -122,6 +132,27 @@ public sealed partial class SettingsViewModel : ViewModelBase
     [ObservableProperty]
     private string _newCookiePath = string.Empty;
 
+    [ObservableProperty]
+    private string _toolchainSetId = string.Empty;
+
+    [ObservableProperty]
+    private string _toolchainHealth = string.Empty;
+
+    [ObservableProperty]
+    private string _toolchainCapabilities = string.Empty;
+
+    [ObservableProperty]
+    private string _toolchainStage = string.Empty;
+
+    [ObservableProperty]
+    private double _toolchainProgress;
+
+    [ObservableProperty]
+    private bool _isToolchainUpdating;
+
+    [ObservableProperty]
+    private string _toolchainStatus = string.Empty;
+
     public SettingsViewModel(CoreHostService host, ThemeService theme)
     {
         _host = host;
@@ -147,9 +178,16 @@ public sealed partial class SettingsViewModel : ViewModelBase
 
     public bool IsProxyManual => ProxyMode == "manual";
 
+    public bool HasToolchain => !string.IsNullOrEmpty(ToolchainSetId);
+
     partial void OnProxyModeChanged(string value)
     {
         OnPropertyChanged(nameof(IsProxyManual));
+    }
+
+    partial void OnToolchainSetIdChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasToolchain));
     }
 
     public void Apply(SettingsDto settings)
@@ -158,13 +196,16 @@ public sealed partial class SettingsViewModel : ViewModelBase
         MaxPerHost = settings.MaxPerHost;
         MaterializeWindow = settings.MaterializeWindow;
         ProbeMaxItems = settings.ProbeMaxItems;
+        _keepToolchainSets = settings.KeepToolchainSets;
+        _logRetentionDays = settings.LogRetentionDays;
+        _defaultOutputRootId = settings.DefaultOutputRootId;
         NotificationsEnabled = settings.NotificationsEnabled;
         MinimizeToTray = settings.MinimizeToTray;
         Autostart = settings.Autostart;
         CheckUpdates = settings.CheckUpdatesOnStart;
+        CheckToolchain = settings.CheckToolchainOnStart;
         Theme = string.IsNullOrEmpty(settings.Theme) ? "system" : settings.Theme;
         Language = string.IsNullOrEmpty(settings.Language) ? "system" : settings.Language;
-        ToolchainManifestUrl = settings.ToolchainManifestUrl;
         UpdateManifestUrl = settings.UpdateManifestUrl;
         var network = settings.Network;
         if (network is not null)
@@ -230,9 +271,12 @@ public sealed partial class SettingsViewModel : ViewModelBase
                 MinimizeToTray = MinimizeToTray,
                 Autostart = Autostart,
                 CheckUpdatesOnStart = CheckUpdates,
+                CheckToolchainOnStart = CheckToolchain,
+                KeepToolchainSets = _keepToolchainSets,
+                LogRetentionDays = _logRetentionDays,
+                DefaultOutputRootId = _defaultOutputRootId,
                 Theme = Theme,
                 Language = Language,
-                ToolchainManifestUrl = ToolchainManifestUrl,
                 UpdateManifestUrl = UpdateManifestUrl,
                 Network = network,
             };
@@ -449,6 +493,96 @@ public sealed partial class SettingsViewModel : ViewModelBase
         catch (Exception error)
         {
             Error = error.Message;
+        }
+    }
+
+    /// <summary>Loads the active toolchain set and its capabilities.</summary>
+    [RelayCommand]
+    public async Task LoadToolchainAsync()
+    {
+        try
+        {
+            ApplyToolchain(Responses.EnsureSuccess(
+                await _host.CallAsync(Requests.Tools(), CancellationToken.None)
+                    .ConfigureAwait(false)));
+        }
+        catch (Exception error)
+        {
+            ToolchainStatus = error.Message;
+        }
+    }
+
+    /// <summary>Asks the core to resolve and install the newest toolchain.</summary>
+    [RelayCommand]
+    private async Task UpdateToolchainAsync()
+    {
+        IsToolchainUpdating = true;
+        ToolchainProgress = 0;
+        ToolchainStage = string.Empty;
+        ToolchainStatus = Localizer.Instance["settings.toolchain_updating"];
+        try
+        {
+            var response = await _host.CallAsync(Requests.InstallTools(), CancellationToken.None)
+                .ConfigureAwait(false);
+            Responses.EnsureSuccess(response);
+        }
+        catch (Exception error)
+        {
+            ToolchainStatus = error.Message;
+            IsToolchainUpdating = false;
+        }
+    }
+
+    private void ApplyToolchain(Response response)
+    {
+        if (response.KindCase != Response.KindOneofCase.Tools)
+        {
+            return;
+        }
+        var list = response.Tools;
+        var active = list.Sets.FirstOrDefault(set => set.SetId == list.ActiveSetId);
+        ToolchainSetId = active?.SetId ?? string.Empty;
+        ToolchainHealth = active?.Health ?? string.Empty;
+        ToolchainCapabilities = active is null
+            ? string.Empty
+            : string.Join(", ", active.Capabilities);
+    }
+
+    /// <summary>Routes toolchain events to the settings card.</summary>
+    public void HandleEvent(Event value)
+    {
+        switch (value.KindCase)
+        {
+            case Event.KindOneofCase.ToolchainInstallProgress:
+                var progress = value.ToolchainInstallProgress;
+                ToolchainStage = string.IsNullOrEmpty(progress.Component)
+                    ? progress.Stage
+                    : $"{progress.Stage}: {progress.Component}";
+                if (progress.HasTotal && progress.Total > 0)
+                {
+                    ToolchainProgress = Math.Clamp(
+                        progress.Downloaded * 100.0 / progress.Total,
+                        0,
+                        100);
+                }
+                if (!string.IsNullOrEmpty(progress.Error))
+                {
+                    ToolchainStatus = progress.Error;
+                    IsToolchainUpdating = false;
+                }
+                if (progress.Stage is "completed" or "failed")
+                {
+                    IsToolchainUpdating = false;
+                    if (progress.Stage == "completed")
+                    {
+                        ToolchainStatus = Localizer.Instance["settings.toolchain_ready"];
+                        _ = LoadToolchainAsync();
+                    }
+                }
+                break;
+            case Event.KindOneofCase.ToolchainChanged:
+                _ = LoadToolchainAsync();
+                break;
         }
     }
 

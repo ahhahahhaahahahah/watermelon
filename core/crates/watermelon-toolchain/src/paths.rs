@@ -31,6 +31,15 @@ impl ToolchainLayout {
         self.set_dir(set_id).join("download")
     }
 
+    /// Scratch directory for one resolution pass.
+    ///
+    /// Resolution downloads the Python archive and resolves wheels before the
+    /// content fingerprint is known, so the artifacts cannot live in the set
+    /// directory yet. The directory is cleared at the start of every pass.
+    pub fn work_dir(&self) -> PathBuf {
+        self.root.join(".work")
+    }
+
     pub fn component_dir(&self, set_id: &str, component_id: &str) -> PathBuf {
         self.set_dir(set_id).join("components").join(component_id)
     }
@@ -62,6 +71,10 @@ impl ToolchainLayout {
             let entry = entry?;
             if entry.file_type()?.is_dir() {
                 if let Some(name) = entry.file_name().to_str() {
+                    // The scratch directory is not an installed set.
+                    if name.starts_with('.') {
+                        continue;
+                    }
                     result.push(name.to_string());
                 }
             }

@@ -168,25 +168,8 @@ public static class Requests
 
     public static Request Tools() => new() { ToolsList = new ToolsListRequest() };
 
-    public static Request InstallTools(string manifestUrl) => new()
-    {
-        ToolsInstall = new ToolsInstallRequest { ManifestUrl = manifestUrl },
-    };
-
-    public static Request ActivateTools(string setId) => new()
-    {
-        ToolsActivate = new ToolsActivateRequest { SetId = setId },
-    };
-
-    public static Request RemoveTools(string setId) => new()
-    {
-        ToolsRemove = new ToolsRemoveRequest { SetId = setId },
-    };
-
-    public static Request CheckTools(string setId) => new()
-    {
-        ToolsCheck = new ToolsCheckRequest { SetId = setId },
-    };
+    /// <summary>Resolves and installs the newest toolchain from upstream.</summary>
+    public static Request InstallTools() => new() { ToolsInstall = new ToolsInstallRequest() };
 
     public static Request Logs(uint lines) => new() { LogsTail = new LogsTailRequest { Lines = lines } };
 

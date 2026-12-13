@@ -1,8 +1,8 @@
 //! Application updates.
 //!
-//! The update manifest is signed with the same Ed25519 key as the toolchain.
-//! The installer is downloaded, verified and launched; the daemon then shuts
-//! down so the installer can replace files.
+//! The update manifest is signed with the release Ed25519 key. The installer is
+//! downloaded, verified and launched; the daemon then shuts down so the
+//! installer can replace files.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use watermelon_ipc::proto::UpdateInfoDto;
 use watermelon_ports::{HttpClient, LogEntry, LogLevel, Logger};
-use watermelon_toolchain::{ToolchainSignature, MANIFEST_FORMAT};
+use watermelon_toolchain::{ManifestSignature, MANIFEST_FORMAT};
 
 const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -57,7 +57,7 @@ impl UpdateService {
             .get_text(&signature_url, 16 * 1024)
             .await
             .map_err(|error| error.to_string())?;
-        ToolchainSignature::verify(&raw, &signature).map_err(|error| error.to_string())?;
+        ManifestSignature::verify(&raw, &signature).map_err(|error| error.to_string())?;
         let manifest: UpdateManifest =
             serde_json::from_slice(&raw).map_err(|error| error.to_string())?;
         if manifest.format != MANIFEST_FORMAT {

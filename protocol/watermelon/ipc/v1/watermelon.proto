@@ -185,9 +185,7 @@ message NamingPreviewRequest {
 
 message ToolsListRequest {}
 
-message ToolsInstallRequest {
-  string manifest_url = 1;
-}
+message ToolsInstallRequest {}
 
 message ToolsActivateRequest {
   string set_id = 1;
@@ -435,13 +433,15 @@ message SettingsDto {
   bool autostart = 7;
   string theme = 8;
   string language = 9;
-  string toolchain_manifest_url = 10;
+  reserved 10;
   string update_manifest_url = 11;
   bool check_updates_on_start = 12;
   uint32 keep_toolchain_sets = 13;
   uint32 log_retention_days = 14;
   string default_output_root_id = 15;
   NetworkSettingsDto network = 16;
+  /// Checks the upstream release channels for a newer toolchain on start.
+  bool check_toolchain_on_start = 17;
 }
 
 message NetworkProxyDto {

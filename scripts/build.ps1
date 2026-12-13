@@ -1,6 +1,7 @@
 param(
     [switch]$SkipInstaller,
-    [string]$Repository = ''
+    [string]$Repository = '',
+    [string]$Version = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -8,6 +9,15 @@ $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'common.ps1')
 $dist = Join-Path $root 'dist'
 $publish = Join-Path $dist 'app'
+
+if ([string]::IsNullOrEmpty($Version)) {
+    $cargo = Get-Content (Join-Path $root 'Cargo.toml') -Raw
+    $workspace = [regex]::Match($cargo, '(?ms)\[workspace\.package\](.*?)(\r?\n\[|\z)')
+    $versionMatch = [regex]::Match($workspace.Groups[1].Value, 'version\s*=\s*"([^"]+)"')
+    if (-not $versionMatch.Success) { throw 'cannot read the workspace version' }
+    $Version = $versionMatch.Groups[1].Value
+}
+Write-Host "Application version: $Version"
 
 $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
 if (Test-Path (Join-Path $cargoBin 'cargo.exe')) {
@@ -95,7 +105,7 @@ if (-not $SkipInstaller) {
     }
     Write-Host "Building installer with $isccPath"
     $issPath = Join-Path $root 'installer/watermelon.iss'
-    $exit = Invoke-Native -FilePath $isccPath -Arguments @($issPath)
+    $exit = Invoke-Native -FilePath $isccPath -Arguments @("/DAppVersion=$Version", $issPath)
     if ($exit -ne 0) { throw 'installer build failed' }
 }
 

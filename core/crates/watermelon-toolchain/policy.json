@@ -1,44 +1,58 @@
 {
+  "python_series": "3.13",
   "python": {
+    "id": "python",
+    "role": "python",
     "repository": "astral-sh/python-build-standalone",
-    "series": "3.13",
-    "asset_pattern": "^cpython-3\\.13\\..*-x86_64-pc-windows-msvc-install_only_stripped\\.tar\\.gz$",
+    "asset_prefix": "cpython-3.13.",
+    "asset_suffix": "-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+    "executable": "python.exe",
     "license": "PSF-2.0",
     "source_url": "https://github.com/astral-sh/python-build-standalone"
   },
   "ffmpeg": {
-    "repository": "BtbN/FFmpeg-Builds",
-    "asset_pattern": "^ffmpeg-n9\\.1-latest-win64-gpl-shared-9\\.1\\.zip$",
+    "id": "ffmpeg",
+    "role": "ffmpeg",
+    "repository": "GyanD/codexffmpeg",
+    "asset_prefix": "ffmpeg-",
+    "asset_suffix": "-essentials_build.zip",
+    "executable": "ffmpeg.exe",
     "license": "GPL-2.0-or-later",
-    "source_url": "https://github.com/BtbN/FFmpeg-Builds"
+    "source_url": "https://github.com/GyanD/codexffmpeg"
   },
   "deno": {
+    "id": "deno",
+    "role": "deno",
     "repository": "denoland/deno",
-    "asset": "deno-x86_64-pc-windows-msvc.zip",
+    "asset_exact": "deno-x86_64-pc-windows-msvc.zip",
+    "executable": "deno.exe",
     "license": "MIT",
     "source_url": "https://github.com/denoland/deno"
   },
   "aria2": {
+    "id": "aria2c",
+    "role": "aria2c",
     "repository": "aria2/aria2",
-    "asset_pattern": "win-64bit",
+    "asset_contains": "win-64bit",
+    "executable": "aria2c.exe",
     "license": "GPL-2.0-or-later",
     "source_url": "https://github.com/aria2/aria2"
   },
   "requirements": [
-    "yt-dlp==2026.12.06",
-    "yt-dlp-ejs==0.9.0",
-    "curl_cffi==0.17.1",
-    "mutagen==1.48.1",
-    "brotli==1.2.1",
-    "certifi==2026.11.20",
-    "pycryptodomex==3.24.2",
-    "websockets==17.4",
-    "pysocks==1.7.1"
+    "yt-dlp",
+    "yt-dlp-ejs",
+    "curl_cffi",
+    "mutagen",
+    "brotli",
+    "certifi",
+    "pycryptodomex",
+    "websockets",
+    "pysocks"
   ],
   "license_overrides": {
     "yt-dlp": "Unlicense",
     "yt-dlp-ejs": "Unlicense AND MIT AND ISC",
-    "curl_cffi": "MIT",
+    "curl-cffi": "MIT",
     "mutagen": "GPL-2.0-or-later",
     "brotli": "MIT",
     "certifi": "MPL-2.0",
@@ -56,7 +70,7 @@
   "source_overrides": {
     "yt-dlp": "https://github.com/yt-dlp/yt-dlp",
     "yt-dlp-ejs": "https://github.com/yt-dlp/ejs",
-    "curl_cffi": "https://github.com/lexiforest/curl_cffi",
+    "curl-cffi": "https://github.com/lexiforest/curl_cffi",
     "mutagen": "https://github.com/quodlibet/mutagen",
     "brotli": "https://github.com/google/brotli",
     "certifi": "https://github.com/certifi/python-certifi",
