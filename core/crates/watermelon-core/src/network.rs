@@ -5,6 +5,7 @@
 //! produce two identical jars, and an import racing a collection would leave
 //! the vault and the metadata out of sync.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -142,7 +143,78 @@ impl NetworkService {
             .files
             .materialize(&plaintext)
             .map_err(|error| error.to_string())?;
-        Ok(Some(watermelon_engine_api::ResolvedCookies::new(file)))
+        Ok(Some(
+            watermelon_engine_api::ResolvedCookies::new(file).with_jar(id),
+        ))
+    }
+
+    /// Persists cookie rotation produced by an engine call.
+    ///
+    /// yt-dlp writes the updated jar back to the file it was given. Without
+    /// this step a jar collected from a browser becomes stale after the first
+    /// request, because YouTube rotates its session cookies on use. Cookies the
+    /// engine did not touch are kept; for a key present in both files the fresh
+    /// line wins, because it is the engine's current view after the request.
+    pub async fn persist_materialized(
+        &self,
+        cookies: &watermelon_engine_api::ResolvedCookies,
+    ) -> Result<bool, String> {
+        let Some(id) = cookies.jar_id() else {
+            return Ok(false);
+        };
+        let fresh = match tokio::fs::read_to_string(cookies.path()).await {
+            Ok(value) => value,
+            Err(_) => return Ok(false),
+        };
+        if fresh.trim().is_empty() {
+            return Ok(false);
+        }
+        let parsed_fresh =
+            ParsedCookieJar::parse_netscape(&fresh).map_err(|error| error.to_string())?;
+        if parsed_fresh.is_empty() {
+            return Ok(false);
+        }
+
+        let _guard = self.collection.lock().await;
+        let Some(stored) = self
+            .vault
+            .read(id)
+            .await
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(false);
+        };
+        let normalized = merge_netscape(&stored, "")?;
+        let merged = merge_netscape(&stored, &fresh)?;
+        if merged == normalized {
+            return Ok(false);
+        }
+        let parsed = ParsedCookieJar::parse_netscape(&merged).map_err(|error| error.to_string())?;
+        let Some(mut jar) = self
+            .cookies
+            .get(id)
+            .await
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(false);
+        };
+        jar.domains = parsed.domains();
+        jar.cookie_count = parsed.cookies.len() as u32;
+        jar.expires_at = parsed.expires_at();
+        self.vault
+            .write(id, &merged)
+            .await
+            .map_err(|error| error.to_string())?;
+        self.cookies
+            .upsert(&jar)
+            .await
+            .map_err(|error| error.to_string())?;
+        self.logger.log(
+            LogEntry::new(LogLevel::Debug, "network", "cookie jar refreshed")
+                .field("jar_id", id.to_string())
+                .field("cookies", jar.cookie_count.to_string()),
+        );
+        Ok(true)
     }
 
     /// Applies a settings update and returns the normalized network settings.
@@ -364,6 +436,88 @@ impl NetworkService {
         self.notify_changed();
         Ok(())
     }
+}
+
+/// One raw Netscape line, kept only for the duration of a merge.
+///
+/// The domain parser deliberately drops cookie values, so metadata never
+/// carries a secret. Persisting a rotation needs the raw lines, because a
+/// rotated value must be written back exactly as the engine produced it.
+struct RawCookieLine {
+    key: (String, String, String),
+    line: String,
+}
+
+/// Merges two Netscape cookie documents.
+///
+/// A key present in the fresh document always wins: the engine just wrote it
+/// after the request and it carries the current value. Stored cookies absent
+/// from the fresh document are kept, so a rotation never drops a cookie the
+/// engine did not see. The header is always emitted, so a jar without one
+/// compares equal to itself.
+fn merge_netscape(stored: &str, fresh: &str) -> Result<String, String> {
+    let mut merged: BTreeMap<(String, String, String), RawCookieLine> = BTreeMap::new();
+    for cookie in parse_raw_cookies(stored)? {
+        merged.insert(cookie.key.clone(), cookie);
+    }
+    for cookie in parse_raw_cookies(fresh)? {
+        merged.insert(cookie.key.clone(), cookie);
+    }
+    let mut output = String::from("# Netscape HTTP Cookie File\n");
+    for cookie in merged.values() {
+        output.push_str(&cookie.line);
+        output.push('\n');
+    }
+    Ok(output)
+}
+
+fn parse_raw_cookies(raw: &str) -> Result<Vec<RawCookieLine>, String> {
+    let mut cookies = Vec::new();
+    for (index, line) in raw.lines().enumerate() {
+        let line = line.trim_end_matches('\r');
+        if line.trim().is_empty() {
+            continue;
+        }
+        let (http_only, body) = match line.strip_prefix("#HttpOnly_") {
+            Some(rest) => (true, rest),
+            None => {
+                if line.starts_with('#') {
+                    continue;
+                }
+                (false, line)
+            }
+        };
+        let fields: Vec<&str> = body.split('\t').collect();
+        if fields.len() < 7 {
+            return Err(format!(
+                "line {}: expected seven tab separated fields",
+                index + 1
+            ));
+        }
+        let domain = fields[0]
+            .trim()
+            .trim_start_matches('.')
+            .to_ascii_lowercase();
+        let path = fields[2].trim().to_string();
+        let name = fields[5].trim().to_string();
+        if domain.is_empty() || path.is_empty() || name.is_empty() {
+            return Err(format!("line {}: empty cookie field", index + 1));
+        }
+        fields[4]
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| format!("line {}: invalid expiry", index + 1))?;
+        let line = if http_only {
+            format!("#HttpOnly_{body}")
+        } else {
+            body.to_string()
+        };
+        cookies.push(RawCookieLine {
+            key: (domain, path, name),
+            line,
+        });
+    }
+    Ok(cookies)
 }
 
 /// Returns the active jar id from the settings snapshot.

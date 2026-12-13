@@ -5,23 +5,26 @@
 //! caller. The final positional argument is always the source target: a URL or
 //! a `ytsearch` expression.
 
-use watermelon_domain::{
-    AudioFormat, Container, DownloadOptions, FormatPreset, JobSource, SponsorBlockMode,
-};
+use watermelon_domain::{AudioFormat, Container, DownloadOptions, JobSource, SponsorBlockMode};
 use watermelon_engine_api::{DownloadRequest, EngineContext, ProbeRequest};
 
 /// Prefix used by the progress template. A unique prefix means a progress line
 /// can never be confused with a regular log line.
 pub const PROGRESS_PREFIX: &str = "WM_PROGRESS|";
 
+/// Builds the yt-dlp format expression.
+///
+/// A concrete height is a ceiling, not an exact match: every item of a
+/// selection is guaranteed to offer the requested height, but a fallback keeps
+/// a single item that only has a lower stream downloadable instead of failing.
 fn format_selector(options: &DownloadOptions) -> String {
     if let Some(format_id) = &options.format_id {
         return format_id.clone();
     }
-    if options.format_preset == FormatPreset::Audio {
+    if options.quality.is_audio() {
         return "bestaudio/b".to_string();
     }
-    match options.format_preset.max_height() {
+    match options.quality.max_height() {
         Some(height) => format!("bv*[height<={height}]+ba/b[height<={height}]/b"),
         None => "bv*+ba/b".to_string(),
     }
@@ -67,6 +70,13 @@ pub fn base_args(context: &EngineContext) -> Vec<String> {
         "--ffmpeg-location".to_string(),
         paths.ffmpeg_dir.to_string_lossy().to_string(),
     ];
+    // YouTube serves video streams only after its JavaScript challenge is
+    // solved. The solver ships inside the toolchain as `yt-dlp-ejs` and runs on
+    // the bundled Deno; remote components are refused so a job never downloads
+    // executable code at runtime.
+    args.push("--js-runtimes".to_string());
+    args.push("deno".to_string());
+    args.push("--no-remote-components".to_string());
     if let Some(target) = &context.network.impersonate {
         args.push("--impersonate".to_string());
         args.push(target.clone());
@@ -140,7 +150,7 @@ pub fn download_args(context: &EngineContext, request: &DownloadRequest) -> Vec<
     args.push("--format".to_string());
     args.push(format_selector(options));
 
-    if options.format_preset == FormatPreset::Audio {
+    if options.quality.is_audio() {
         args.push("--extract-audio".to_string());
         args.push("--audio-format".to_string());
         args.push(audio_format(options.audio_format).to_string());

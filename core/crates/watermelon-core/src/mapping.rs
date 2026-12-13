@@ -30,7 +30,7 @@ fn error_to_dto(error: &watermelon_domain::ErrorInfo) -> ErrorDto {
 
 pub fn options_to_dto(options: &DownloadOptions) -> DownloadOptionsDto {
     DownloadOptionsDto {
-        format_preset: options.format_preset.as_str().to_string(),
+        quality: options.quality.as_str(),
         format_id: options.format_id.clone().unwrap_or_default(),
         container: options
             .container
@@ -67,8 +67,7 @@ pub fn options_to_dto(options: &DownloadOptions) -> DownloadOptionsDto {
 
 pub fn options_from_dto(dto: &DownloadOptionsDto) -> DownloadOptions {
     DownloadOptions {
-        format_preset: watermelon_domain::FormatPreset::parse(&dto.format_preset)
-            .unwrap_or_default(),
+        quality: watermelon_domain::Quality::parse(&dto.quality).unwrap_or_default(),
         format_id: if dto.format_id.is_empty() {
             None
         } else {
@@ -466,6 +465,7 @@ pub fn media_item_to_dto(item: &MediaItem) -> ProbeItemDto {
         has_duration: item.duration_seconds.is_some(),
         thumbnail_url: item.thumbnail_url.clone().unwrap_or_default(),
         already_downloaded: item.already_downloaded,
+        video_heights: item.video_heights.clone(),
     }
 }
 

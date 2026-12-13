@@ -86,8 +86,8 @@
           <TextBlock Text="{loc:Loc add.quality}" Classes="h2" />
           <Grid ColumnDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="12">
             <ComboBox Grid.Column="0" Width="160"
-                      ItemsSource="{Binding FormatPresets}"
-                      SelectedItem="{Binding FormatPreset}"
+                      ItemsSource="{Binding QualityOptions}"
+                      SelectedItem="{Binding SelectedQuality}"
                       IsEnabled="{Binding !AudioOnly}" />
             <CheckBox Grid.Column="1" Content="{loc:Loc add.audio}"
                       IsChecked="{Binding AudioOnly}" />
@@ -101,6 +101,8 @@
               <TextBlock Text="{loc:Loc add.download}" />
             </Button>
           </Grid>
+          <TextBlock Text="{loc:Loc add.quality_hint}" Classes="caption"
+                     IsVisible="{Binding ShowQualityHint}" />
           <TextBlock Text="{Binding Error}" Foreground="{DynamicResource DangerBrush}"
                      IsVisible="{Binding Error, Converter={StaticResource NotEmpty}}" />
         </StackPanel>

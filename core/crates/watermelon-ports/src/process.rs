@@ -17,6 +17,9 @@ pub enum StreamKind {
     Stderr,
 }
 
+/// Maximum bytes kept for one output line when a spec does not override it.
+pub const DEFAULT_MAX_LINE_BYTES: usize = 64 * 1024;
+
 #[derive(Clone)]
 pub struct ProcessSpec {
     pub program: PathBuf,
@@ -25,6 +28,9 @@ pub struct ProcessSpec {
     /// Environment overrides. `None` removes a variable from the child.
     pub env: Vec<(String, Option<String>)>,
     pub stdin_null: bool,
+    /// Maximum bytes kept for one output line. A JSON document printed on one
+    /// line needs a larger value than progress output.
+    pub max_line_bytes: usize,
 }
 
 impl std::fmt::Debug for ProcessSpec {
@@ -56,6 +62,7 @@ impl std::fmt::Debug for ProcessSpec {
             .field("cwd", &self.cwd)
             .field("env", &environment)
             .field("stdin_null", &self.stdin_null)
+            .field("max_line_bytes", &self.max_line_bytes)
             .finish()
     }
 }
@@ -78,7 +85,14 @@ impl ProcessSpec {
             cwd: cwd.into(),
             env: Vec::new(),
             stdin_null: true,
+            max_line_bytes: DEFAULT_MAX_LINE_BYTES,
         }
+    }
+
+    /// Raises or lowers the per-line output limit for this process.
+    pub fn with_max_line_bytes(mut self, value: usize) -> Self {
+        self.max_line_bytes = value.max(1);
+        self
     }
 
     pub fn arg(mut self, value: impl Into<String>) -> Self {

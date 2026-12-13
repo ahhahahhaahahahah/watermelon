@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
-use watermelon_domain::CapabilitySet;
+use watermelon_domain::{CapabilitySet, CookieJarId};
 use watermelon_ports::{CookieFile, FileSystem, ProcessRunner};
 
 /// Environment variables that carry proxy configuration.
@@ -121,17 +121,30 @@ impl ResolvedNetwork {
 /// Cookie file materialized for one engine call.
 ///
 /// The file is deleted when the last clone of this value is dropped, which
-/// happens after the engine process exits.
+/// happens after the engine process exits. The jar id travels with the file so
+/// a rotation is written back to the jar it came from even if the user selects
+/// another jar while the engine is running.
 #[derive(Clone)]
 pub struct ResolvedCookies {
     file: Arc<CookieFile>,
+    jar_id: Option<CookieJarId>,
 }
 
 impl ResolvedCookies {
     pub fn new(file: CookieFile) -> Self {
         Self {
             file: Arc::new(file),
+            jar_id: None,
         }
+    }
+
+    pub fn with_jar(mut self, jar_id: CookieJarId) -> Self {
+        self.jar_id = Some(jar_id);
+        self
+    }
+
+    pub fn jar_id(&self) -> Option<CookieJarId> {
+        self.jar_id
     }
 
     pub fn path(&self) -> &Path {

@@ -19,6 +19,8 @@ pub enum Capability {
     Aria2c,
     CurlCffi,
     Mutagen,
+    /// JavaScript challenge solver used by the YouTube extractor.
+    Ejs,
 }
 
 impl Capability {
@@ -32,6 +34,7 @@ impl Capability {
             Self::Aria2c => "aria2c",
             Self::CurlCffi => "curl_cffi",
             Self::Mutagen => "mutagen",
+            Self::Ejs => "ejs",
         }
     }
 
@@ -45,6 +48,7 @@ impl Capability {
             "aria2c" => Self::Aria2c,
             "curl_cffi" => Self::CurlCffi,
             "mutagen" => Self::Mutagen,
+            "ejs" => Self::Ejs,
             _ => return None,
         })
     }

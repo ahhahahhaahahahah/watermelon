@@ -173,6 +173,19 @@ impl HealthChecker {
             detail: mutagen.unwrap_or_else(|error| error),
         });
 
+        // The YouTube extractor needs the challenge solver to receive video
+        // streams; without it every video request fails with an unavailable
+        // format. The component name is the capability name, so the report can
+        // be mapped back to `Capability::Ejs`.
+        let ejs = self
+            .python_import(&paths.venv_python, "yt_dlp_ejs", data_dir)
+            .await;
+        checks.push(HealthCheck {
+            component: "ejs".to_string(),
+            passed: ejs.is_ok(),
+            detail: ejs.unwrap_or_else(|error| error),
+        });
+
         if let Some(deno) = &paths.deno {
             let result = self.run_version(deno, &["--version"], data_dir).await;
             checks.push(HealthCheck {
@@ -191,7 +204,14 @@ impl HealthChecker {
             });
         }
 
-        let required = ["python", "yt_dlp", "ffmpeg", "ffprobe", "ffmpeg_functional"];
+        let required = [
+            "python",
+            "yt_dlp",
+            "ffmpeg",
+            "ffprobe",
+            "ffmpeg_functional",
+            "ejs",
+        ];
         let healthy = checks
             .iter()
             .filter(|check| required.contains(&check.component.as_str()))

@@ -23,7 +23,6 @@ use windows::Win32::System::JobObjects::{
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 
-const MAX_LINE_BYTES: usize = 64 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 
@@ -108,7 +107,7 @@ fn build_command(spec: &ProcessSpec) -> tokio::process::Command {
     command
 }
 
-async fn pump<R>(reader: R, stream: StreamKind, sink: LineSink)
+async fn pump<R>(reader: R, stream: StreamKind, sink: LineSink, max_line_bytes: usize)
 where
     R: AsyncRead + Unpin,
 {
@@ -122,8 +121,8 @@ where
                 while matches!(buffer.last(), Some(b'\n') | Some(b'\r')) {
                     buffer.pop();
                 }
-                if buffer.len() > MAX_LINE_BYTES {
-                    buffer.truncate(MAX_LINE_BYTES);
+                if buffer.len() > max_line_bytes {
+                    buffer.truncate(max_line_bytes);
                 }
                 let line = String::from_utf8_lossy(&buffer).to_string();
                 sink(stream, line);
@@ -162,10 +161,23 @@ impl ProcessRunner for WindowsProcessRunner {
         let stderr = child.stderr.take();
         let stdout_sink = sink.clone();
         let stderr_sink = sink.clone();
-        let stdout_task =
-            stdout.map(|stream| tokio::spawn(pump(stream, StreamKind::Stdout, stdout_sink)));
-        let stderr_task =
-            stderr.map(|stream| tokio::spawn(pump(stream, StreamKind::Stderr, stderr_sink)));
+        let max_line_bytes = spec.max_line_bytes;
+        let stdout_task = stdout.map(|stream| {
+            tokio::spawn(pump(
+                stream,
+                StreamKind::Stdout,
+                stdout_sink,
+                max_line_bytes,
+            ))
+        });
+        let stderr_task = stderr.map(|stream| {
+            tokio::spawn(pump(
+                stream,
+                StreamKind::Stderr,
+                stderr_sink,
+                max_line_bytes,
+            ))
+        });
 
         let mut canceled = false;
         let status: Option<std::process::ExitStatus> = tokio::select! {

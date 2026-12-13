@@ -18,6 +18,13 @@ pub struct MediaItem {
     pub duration_seconds: Option<u64>,
     pub thumbnail_url: Option<String>,
     pub already_downloaded: bool,
+    /// Video heights the item can be downloaded at, highest first.
+    ///
+    /// Empty means the probe did not resolve formats, which is the case for
+    /// flat playlist entries and search results. Such an item accepts only an
+    /// abstract quality.
+    #[serde(default)]
+    pub video_heights: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

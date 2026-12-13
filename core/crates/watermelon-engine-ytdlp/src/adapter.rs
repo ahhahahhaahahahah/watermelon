@@ -24,13 +24,18 @@ use crate::progress;
 
 const STDERR_TAIL_LINES: usize = 80;
 
+/// A single probe or download entry can describe dozens of formats, and
+/// `--dump-single-json` prints the whole document on one line. The generic line
+/// limit is far too small for that, so yt-dlp calls get a larger one.
+const MAX_JSON_LINE_BYTES: usize = 32 * 1024 * 1024;
+
 /// yt-dlp version the adapter is tested against.
 ///
 /// It must match the version published in the toolchain lock. The manifest
 /// declares a supported range, so an installed version below `MIN_TOOL_VERSION`
 /// is rejected and a newer one is reported as untested instead of silently
 /// changing behavior.
-const MIN_TOOL_VERSION: &str = "2025.01.01";
+const MIN_TOOL_VERSION: &str = "2026.12.06";
 const TESTED_TOOL_VERSION: &str = "2026.12.06";
 
 pub struct YtDlpEngine {
@@ -51,9 +56,10 @@ impl YtDlpEngine {
                     Capability::YtDlp,
                     Capability::Ffmpeg,
                     Capability::Ffprobe,
+                    Capability::Deno,
+                    Capability::Ejs,
                 ],
                 optional_capabilities: vec![
-                    Capability::Deno,
                     Capability::Aria2c,
                     Capability::CurlCffi,
                     Capability::Mutagen,
@@ -82,7 +88,8 @@ impl YtDlpEngine {
             .env("PATH", context.paths.path_value())
             .env("PYTHONNOUSERSITE", "1")
             .env("PYTHONUTF8", "1")
-            .env("PYTHONIOENCODING", "utf-8");
+            .env("PYTHONIOENCODING", "utf-8")
+            .with_max_line_bytes(MAX_JSON_LINE_BYTES);
         for (key, value) in context.network.proxy_environment() {
             match value {
                 Some(value) => spec = spec.env(key, value),

@@ -316,6 +316,9 @@ message ProbeItemDto {
   bool has_duration = 7;
   string thumbnail_url = 8;
   bool already_downloaded = 9;
+  /// Video heights the item can be downloaded at, highest first. Empty when the
+  /// probe could not resolve formats for the entry.
+  repeated uint32 video_heights = 10;
 }
 
 message JobDto {
@@ -386,7 +389,8 @@ message LibraryListDto {
 }
 
 message DownloadOptionsDto {
-  string format_preset = 1;
+  /// `best`, `audio`, or a concrete height such as `1080p`.
+  string quality = 1;
   string format_id = 2;
   string container = 3;
   string audio_format = 4;

@@ -161,6 +161,9 @@ impl ToolchainPathsResolver {
                 "mutagen" => {
                     capabilities.insert(watermelon_domain::Capability::Mutagen);
                 }
+                "yt-dlp-ejs" => {
+                    capabilities.insert(watermelon_domain::Capability::Ejs);
+                }
                 _ => {}
             }
         }

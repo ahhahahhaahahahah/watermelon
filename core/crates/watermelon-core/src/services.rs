@@ -101,6 +101,15 @@ pub fn toolchain_compatibility(
     )
 }
 
+/// The YouTube extractor cannot produce video formats without the JavaScript
+/// challenge solver that ships as the `yt-dlp-ejs` package. A set without it is
+/// rejected instead of failing later with "requested format is not available".
+const EJS_PACKAGE: &str = "yt-dlp-ejs";
+
+fn toolchain_has_ejs(manifest: &ToolchainManifest) -> bool {
+    manifest.python_package(EJS_PACKAGE).is_some()
+}
+
 /// Loads the active toolchain record and resolves its paths.
 pub async fn load_active_toolchain(
     context: &CoreContext,
@@ -130,6 +139,23 @@ pub async fn load_active_toolchain(
         context.events.publish(CoreEvent::Warning(CoreWarning {
             code: compatibility.code().to_string(),
             message: compatibility.message(),
+        }));
+        return Ok(None);
+    }
+    if !toolchain_has_ejs(&manifest) {
+        context.logger.log(
+            LogEntry::new(
+                LogLevel::Error,
+                "toolchain",
+                "active toolchain has no JavaScript challenge solver",
+            )
+            .field("code", "toolchain.ejs_missing"),
+        );
+        context.events.publish(CoreEvent::Warning(CoreWarning {
+            code: "toolchain.ejs_missing".to_string(),
+            message:
+                "the active toolchain does not include yt-dlp-ejs; install the current toolchain"
+                    .to_string(),
         }));
         return Ok(None);
     }
@@ -259,6 +285,11 @@ pub async fn install_toolchain(
             compatibility.message()
         ));
     }
+    if !toolchain_has_ejs(&manifest) {
+        return Err(format!(
+            "toolchain.ejs_missing: the toolchain does not include {EJS_PACKAGE}"
+        ));
+    }
     let installed = context
         .toolchain
         .install_manifest(
@@ -317,6 +348,11 @@ pub async fn activate_toolchain(
             "{}: {}",
             compatibility.code(),
             compatibility.message()
+        ));
+    }
+    if !toolchain_has_ejs(&manifest) {
+        return Err(format!(
+            "toolchain.ejs_missing: the toolchain does not include {EJS_PACKAGE}"
         ));
     }
     let report = context.toolchain.check_installed(&manifest, set_id).await?;

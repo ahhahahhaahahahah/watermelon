@@ -26,6 +26,7 @@
   },
   "requirements": [
     "yt-dlp==2026.12.06",
+    "yt-dlp-ejs==0.9.0",
     "curl_cffi==0.17.1",
     "mutagen==1.48.1",
     "brotli==1.2.1",
@@ -36,6 +37,7 @@
   ],
   "license_overrides": {
     "yt-dlp": "Unlicense",
+    "yt-dlp-ejs": "Unlicense AND MIT AND ISC",
     "curl_cffi": "MIT",
     "mutagen": "GPL-2.0-or-later",
     "brotli": "MIT",
@@ -53,6 +55,7 @@
   },
   "source_overrides": {
     "yt-dlp": "https://github.com/yt-dlp/yt-dlp",
+    "yt-dlp-ejs": "https://github.com/yt-dlp/ejs",
     "curl_cffi": "https://github.com/lexiforest/curl_cffi",
     "mutagen": "https://github.com/quodlibet/mutagen",
     "brotli": "https://github.com/google/brotli",

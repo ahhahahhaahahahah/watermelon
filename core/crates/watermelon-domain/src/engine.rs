@@ -17,6 +17,8 @@ pub enum EngineErrorKind {
     Postprocessing,
     ProcessMissing,
     UnsupportedUrl,
+    /// The extractor produced no downloadable video or audio stream.
+    FormatsUnavailable,
     Canceled,
     Unknown,
 }
@@ -36,6 +38,7 @@ impl EngineErrorKind {
             Self::Postprocessing => "engine.postprocessing",
             Self::ProcessMissing => "engine.process_missing",
             Self::UnsupportedUrl => "engine.unsupported_url",
+            Self::FormatsUnavailable => "engine.formats_unavailable",
             Self::Canceled => "engine.canceled",
             Self::Unknown => "engine.unknown",
         }

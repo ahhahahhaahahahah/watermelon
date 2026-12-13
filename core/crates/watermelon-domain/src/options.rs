@@ -8,54 +8,75 @@ use serde::{Deserialize, Serialize};
 use crate::error::DomainError;
 use crate::ids::OutputRootId;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FormatPreset {
+/// Requested video quality.
+///
+/// A concrete height is stored instead of a fixed preset list: a probe reports
+/// the heights that actually exist for an item, and the job records the height
+/// the user picked. `best` and `audio` are the only abstract choices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Quality {
     #[default]
     Best,
-    P2160,
-    P1440,
-    P1080,
-    P720,
-    P480,
     Audio,
+    Height(u32),
 }
 
-impl FormatPreset {
-    pub fn as_str(self) -> &'static str {
+impl Quality {
+    /// Upper bound for a height. It is far above any current video standard and
+    /// exists only to reject malformed input.
+    pub const MAX_HEIGHT: u32 = 16384;
+
+    pub fn as_str(self) -> String {
         match self {
-            Self::Best => "best",
-            Self::P2160 => "2160p",
-            Self::P1440 => "1440p",
-            Self::P1080 => "1080p",
-            Self::P720 => "720p",
-            Self::P480 => "480p",
-            Self::Audio => "audio",
+            Self::Best => "best".to_string(),
+            Self::Audio => "audio".to_string(),
+            Self::Height(height) => format!("{height}p"),
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        Some(match value {
-            "best" => Self::Best,
-            "2160p" => Self::P2160,
-            "1440p" => Self::P1440,
-            "1080p" => Self::P1080,
-            "720p" => Self::P720,
-            "480p" => Self::P480,
-            "audio" => Self::Audio,
-            _ => return None,
-        })
+        match value {
+            "best" => return Some(Self::Best),
+            "audio" => return Some(Self::Audio),
+            _ => {}
+        }
+        let digits = value.strip_suffix('p')?;
+        let height = digits.parse::<u32>().ok()?;
+        if !(1..=Self::MAX_HEIGHT).contains(&height) {
+            return None;
+        }
+        Some(Self::Height(height))
     }
 
     pub fn max_height(self) -> Option<u32> {
         match self {
-            Self::P2160 => Some(2160),
-            Self::P1440 => Some(1440),
-            Self::P1080 => Some(1080),
-            Self::P720 => Some(720),
-            Self::P480 => Some(480),
+            Self::Height(height) => Some(height),
             Self::Best | Self::Audio => None,
         }
+    }
+
+    pub fn is_audio(self) -> bool {
+        matches!(self, Self::Audio)
+    }
+}
+
+impl Serialize for Quality {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(&self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for Quality {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Self::parse(&value)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown quality `{value}`")))
     }
 }
 
@@ -151,7 +172,7 @@ impl Default for Aria2cOptions {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DownloadOptions {
-    pub format_preset: FormatPreset,
+    pub quality: Quality,
     pub format_id: Option<String>,
     pub container: Option<Container>,
     pub audio_format: AudioFormat,
@@ -173,7 +194,7 @@ pub struct DownloadOptions {
 impl Default for DownloadOptions {
     fn default() -> Self {
         Self {
-            format_preset: FormatPreset::Best,
+            quality: Quality::Best,
             format_id: None,
             container: None,
             audio_format: AudioFormat::Mp3,
@@ -202,6 +223,15 @@ impl DownloadOptions {
                 return Err(DomainError::InvalidOption {
                     field: "format_id".to_string(),
                     reason: "must be a non-empty identifier".to_string(),
+                });
+            }
+        }
+
+        if let Quality::Height(height) = self.quality {
+            if !(1..=Quality::MAX_HEIGHT).contains(&height) {
+                return Err(DomainError::InvalidOption {
+                    field: "quality".to_string(),
+                    reason: format!("height must be between 1 and {}", Quality::MAX_HEIGHT),
                 });
             }
         }

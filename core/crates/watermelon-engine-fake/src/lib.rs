@@ -63,6 +63,7 @@ fn item(index: u32, url: &str) -> MediaItem {
         duration_seconds: Some(60),
         thumbnail_url: None,
         already_downloaded: false,
+        video_heights: Vec::new(),
     }
 }
 

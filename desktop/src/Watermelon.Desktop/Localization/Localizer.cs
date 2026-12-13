@@ -37,6 +37,7 @@ public sealed class Localizer : INotifyPropertyChanged
         ["add.inspecting"] = ("Inspecting...", "Проверка..."),
         ["add.download"] = ("Download", "Скачать"),
         ["add.quality"] = ("Quality", "Качество"),
+        ["add.quality_hint"] = ("Heights are detected during inspection. Playlists and searches download the best available quality per item.", "Разрешения определяются при проверке. Для плейлистов и поиска скачивается лучшее доступное качество каждого элемента."),
         ["add.audio"] = ("Audio only", "Только аудио"),
         ["add.items"] = ("Items", "Элементы"),
         ["add.select_all"] = ("Select all", "Выбрать все"),

@@ -37,7 +37,7 @@ on uninstall.
 
 ```powershell
 watermelon-cli info
-watermelon-cli add https://example.com/video
+watermelon-cli add https://example.com/video --quality 1080p
 watermelon-cli probe https://example.com/video
 watermelon-cli search "query" --limit 10
 watermelon-cli jobs
@@ -78,9 +78,9 @@ changed later applies to the next probe or task without rewriting history.
 - Cookies are collected from a browser profile by yt-dlp's own extractor,
   parsed by the core, encrypted with DPAPI and stored outside the database.
   Only metadata (source, domains, count, expiry) is kept in SQLite.
-- A jar is materialized into a temporary file with
-  `FILE_FLAG_DELETE_ON_CLOSE` for the duration of an engine call. The file
-  disappears when the call ends, even if the process crashes.
+- A jar is materialized into a temporary file in the data directory for the
+  duration of an engine call. The file is removed when the call ends, and
+  leftovers from an interrupted process are cleaned at startup.
 - A Netscape `cookies.txt` file can be imported. It is the recovery path when a
   browser protects its cookie database with app-bound encryption.
 - `impersonate` selects a TLS fingerprint for sites that reject the default
@@ -96,6 +96,14 @@ into a manifest of items, and every task then carries the concrete item URL.
 The library records the item URL, not the query, so an entry can be reopened
 and a playlist entry is addressed through its playlist and index.
 
+## Quality
+
+A probe reports the video heights that actually exist for an item, highest
+first. The add page offers only those heights, and for a mixed selection only
+the heights every selected item has. `best` and `audio` remain abstract
+choices. A flat playlist entry or a search result carries no format metadata,
+so those items download the best available quality per item.
+
 ## Behavior
 
 - Closing the window keeps the core and active downloads running in the tray.
@@ -108,9 +116,9 @@ and a playlist entry is addressed through its playlist and index.
 ## Toolchain
 
 Watermelon installs and verifies its own toolchain: a standalone Python
-runtime, yt-dlp, curl_cffi, mutagen, Deno, aria2c, ffmpeg and ffprobe. The
-manifest is signed with Ed25519 and every artifact is verified by SHA-256
-before use.
+runtime, yt-dlp, yt-dlp-ejs, curl_cffi, mutagen, Deno, aria2c, ffmpeg and
+ffprobe. The manifest is signed with Ed25519 and every artifact is verified by
+SHA-256 before use.
 
 The toolchain is published in two parts. Every set is uploaded once under an
 immutable tag derived from its content addressed id. The stable `toolchain` tag
@@ -122,7 +130,13 @@ running application.
 The application checks the installed yt-dlp version against the range it was
 built for. A set below the minimum or above the tested version is rejected
 before installation or activation, so the channel cannot silently introduce
-behavior the adapter was never validated against.
+behavior the adapter was never validated against. A set without `yt-dlp-ejs` is
+rejected as incomplete.
+
+YouTube serves video streams only after its JavaScript challenge is solved.
+The solver ships inside the toolchain as `yt-dlp-ejs` and runs on the bundled
+Deno; the adapter refuses remote component downloads, so a job never fetches
+code at runtime.
 
 The manifest URL is configurable in Settings and defaults to the channel
 compiled into the binary.

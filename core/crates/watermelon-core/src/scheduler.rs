@@ -905,7 +905,21 @@ async fn run_task(
         output_root: output_root.clone(),
     };
 
+    let cookie_session = engine_context.cookies.clone();
     let download_result = engine.download(request, engine_context, sink.clone()).await;
+
+    // A download rotates the site session cookies. Persist the file before the
+    // materialized copy is dropped, otherwise the stored jar goes stale after
+    // the first request and the next one fails with an authentication wall.
+    if let Some(cookies) = &cookie_session {
+        if let Err(error) = context.network.persist_materialized(cookies).await {
+            context.logger.log(
+                LogEntry::new(LogLevel::Warn, "network", "cookie jar refresh failed")
+                    .field("task_id", task.id.to_string())
+                    .field("error", error),
+            );
+        }
+    }
 
     context.logger.log(
         LogEntry::new(LogLevel::Debug, "scheduler", "engine finished")

@@ -69,6 +69,11 @@ pub fn classify(stderr: &str, exit_code: Option<i32>) -> EngineError {
         || lowercase.contains("authentication")
     {
         EngineErrorKind::Authentication
+    } else if lowercase.contains("requested format is not available")
+        || lowercase.contains("only images are available")
+        || lowercase.contains("no video formats found")
+    {
+        EngineErrorKind::FormatsUnavailable
     } else if lowercase.contains("cookies") {
         EngineErrorKind::Cookies
     } else if lowercase.contains("unsupported url") {
@@ -122,13 +127,21 @@ pub fn classify(stderr: &str, exit_code: Option<i32>) -> EngineError {
         EngineErrorKind::Unknown
     };
 
-    let message = stderr
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("yt-dlp failed")
-        .to_string();
+    // The raw line says which format was rejected, which is useless to a user.
+    // The cause is either a sign-in wall or a missing challenge solver, so the
+    // message states both possibilities while the stderr tail keeps the detail.
+    let message = if kind == EngineErrorKind::FormatsUnavailable {
+        "no downloadable formats were found; the item may require sign-in or a supported JavaScript challenge solver"
+            .to_string()
+    } else {
+        stderr
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("yt-dlp failed")
+            .to_string()
+    };
 
     let detail = if stderr.chars().count() > MAX_DETAIL_CHARS {
         let skip = stderr.chars().count() - MAX_DETAIL_CHARS;

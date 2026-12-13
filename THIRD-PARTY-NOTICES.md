@@ -25,6 +25,7 @@ matches the exact set the application installs.
 | PySocks | 1.7.1 | BSD-2-Clause | https://github.com/Anorov/PySocks |
 | websockets | 17.4 | BSD-3-Clause | https://github.com/python-websockets/websockets |
 | yt-dlp | 2026.12.06 | Unlicense | https://github.com/yt-dlp/yt-dlp |
+| yt-dlp-ejs | 0.9.0 | Unlicense AND MIT AND ISC | https://github.com/yt-dlp/ejs |
 
 ## Rust crates
 

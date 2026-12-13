@@ -6,14 +6,14 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use watermelon_domain::ProxyEndpoint;
+use watermelon_domain::{ProxyEndpoint, Quality};
 use watermelon_ipc::client::IpcClient;
 use watermelon_ipc::pipe::pipe_name;
 use watermelon_ipc::proto::{
     event, probe_event_dto, probe_run_request, request, CookieJarIdRequest, CookiesCollectRequest,
-    CookiesImportRequest, EmptyResponse, JobListRequest, LibraryRecentRequest, LogsTailRequest,
-    NetworkProxyDto, NetworkTestRequest, ProbeRunRequest, Request, Response, SearchSourceDto,
-    SettingsGetRequest, SystemInfoRequest, TaskListRequest, ToolsActivateRequest,
+    CookiesImportRequest, DownloadOptionsDto, EmptyResponse, JobListRequest, LibraryRecentRequest,
+    LogsTailRequest, NetworkProxyDto, NetworkTestRequest, ProbeRunRequest, Request, Response,
+    SearchSourceDto, SettingsGetRequest, SystemInfoRequest, TaskListRequest, ToolsActivateRequest,
     ToolsCheckRequest, ToolsInstallRequest, ToolsListRequest,
 };
 
@@ -58,7 +58,12 @@ enum Command {
         limit: u32,
     },
     /// Inspects a URL and queues everything it finds.
-    Add { url: String },
+    Add {
+        url: String,
+        /// `best`, `audio`, or a height such as `1080p`.
+        #[arg(long, default_value = "best")]
+        quality: String,
+    },
     /// Prints the tail of the log.
     Logs {
         #[arg(long, default_value_t = 100)]
@@ -206,7 +211,10 @@ async fn run(arguments: Arguments) -> Result<(), String> {
             .await?;
             wait_probe(&client, &probe_id).await?;
         }
-        Command::Add { url } => {
+        Command::Add { url, quality } => {
+            let Some(quality) = Quality::parse(&quality) else {
+                return Err(format!("unknown quality `{quality}`"));
+            };
             let probe_id = start_probe(&client, probe_run_request::Source::Url(url)).await?;
             wait_probe(&client, &probe_id).await?;
             let response = call(
@@ -218,7 +226,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
                             probe_id,
                             profile_id: String::new(),
                             title: String::new(),
-                            options: None,
+                            options: Some(download_options(quality)),
                             selection: Vec::new(),
                         },
                     )),
@@ -494,6 +502,24 @@ async fn start_probe(
     }
 }
 
+/// Download options for a headless job.
+///
+/// They mirror the desktop defaults so a CLI job and a UI job with the same
+/// quality behave identically.
+fn download_options(quality: Quality) -> DownloadOptionsDto {
+    DownloadOptionsDto {
+        quality: quality.as_str(),
+        audio_format: "mp3".to_string(),
+        embed_metadata: true,
+        retries: 3,
+        concurrent_fragments: 1,
+        aria2c_connections: 4,
+        aria2c_split: 4,
+        aria2c_min_split_size_mb: 1,
+        ..DownloadOptionsDto::default()
+    }
+}
+
 async fn wait_probe(client: &IpcClient, probe_id: &str) -> Result<(), String> {
     let mut events = client.subscribe();
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
@@ -513,7 +539,18 @@ async fn wait_probe(client: &IpcClient, probe_id: &str) -> Result<(), String> {
                 match probe.kind {
                     Some(probe_event_dto::Kind::Item(item)) => {
                         if let Some(value) = item.item {
-                            println!("{}  {}", value.index, value.title);
+                            let heights = if value.video_heights.is_empty() {
+                                String::new()
+                            } else {
+                                let list = value
+                                    .video_heights
+                                    .iter()
+                                    .map(|height| format!("{height}p"))
+                                    .collect::<Vec<_>>()
+                                    .join(",");
+                                format!("  [{list}]")
+                            };
+                            println!("{}  {}{}", value.index, value.title, heights);
                         }
                     }
                     Some(probe_event_dto::Kind::Finished(finished)) => {

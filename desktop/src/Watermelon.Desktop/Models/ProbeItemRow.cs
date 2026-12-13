@@ -20,6 +20,8 @@ public sealed partial class ProbeItemRow : ObservableObject
         ThumbnailUrl = dto.ThumbnailUrl;
         AlreadyDownloaded = dto.AlreadyDownloaded;
         Url = dto.Url;
+        VideoHeights = dto.VideoHeights.ToArray();
+        VideoQuality = VideoHeights.Count == 0 ? string.Empty : $"{VideoHeights.Max()}p";
     }
 
     public uint Index { get; }
@@ -38,6 +40,12 @@ public sealed partial class ProbeItemRow : ObservableObject
 
     public string Url { get; }
 
+    /// <summary>Video heights the item can be downloaded at, highest first.</summary>
+    public IReadOnlyList<uint> VideoHeights { get; }
+
+    /// <summary>Highest available height shown as a row badge.</summary>
+    public string VideoQuality { get; }
+
     public string Subtitle
     {
         get
@@ -50,6 +58,10 @@ public sealed partial class ProbeItemRow : ObservableObject
             if (!string.IsNullOrWhiteSpace(Duration))
             {
                 parts.Add(Duration);
+            }
+            if (!string.IsNullOrWhiteSpace(VideoQuality))
+            {
+                parts.Add(VideoQuality);
             }
             if (AlreadyDownloaded)
             {

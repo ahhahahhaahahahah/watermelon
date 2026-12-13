@@ -1,5 +1,5 @@
 {
-    "created_at":  "2026-12-12T16:13:50Z",
+    "created_at":  "2026-12-13T01:46:20Z",
     "python_version":  "3.13.18",
     "components":  [
                        {
@@ -7,7 +7,7 @@
                            "role":  "python",
                            "version":  "3.13.18",
                            "file":  "python.zip",
-                           "sha256":  "79e0b2f16f1d80155711adc40136d062d38c6ae2ca9b922ac874cb8417839318",
+                           "sha256":  "16771d6229748527b742d6497d7cc1fa52aca42b030b04b3fefe32aa71e6830f",
                            "size":  23950081,
                            "executable":  "python.exe",
                            "archive_root":  "python",
@@ -21,7 +21,7 @@
                            "role":  "ffmpeg",
                            "version":  "n9.1-34-g0cad0744d7-20261212",
                            "file":  "ffmpeg.zip",
-                           "sha256":  "bf44cd3d25460052c8b995cf7cbd5fa633d85b2a293b33e0fac60e7db0b1a3af",
+                           "sha256":  "2733497b8d84c2a17e9c7a835f10377efb60a6da022d35f00e516744438b55ab",
                            "size":  89494225,
                            "executable":  "ffmpeg.exe",
                            "archive_root":  "ffmpeg",
@@ -35,7 +35,7 @@
                            "role":  "deno",
                            "version":  "2.9.9",
                            "file":  "deno.zip",
-                           "sha256":  "6791e049d634472813a0a3c680f108d6d22372c55acc42e4a5f1904c801a4dde",
+                           "sha256":  "7d68d257fd4d4e1169d855aefcdb1071fc221578139302e692f0b16680921da9",
                            "size":  43211798,
                            "executable":  "deno.exe",
                            "archive_root":  "deno",
@@ -49,7 +49,7 @@
                            "role":  "aria2c",
                            "version":  "1.37.0",
                            "file":  "aria2.zip",
-                           "sha256":  "2b7c88e8ec8cd8b67e650dc8c833bab5bdfb0bc9eca668b5315dd68988f5d9e3",
+                           "sha256":  "2cab4012e57bc0560ad4a680c0dcbc4b78f702669f41fa13013dfae8d757460a",
                            "size":  2481396,
                            "executable":  "aria2c.exe",
                            "archive_root":  "aria2c",
@@ -149,6 +149,15 @@
                          "size":  3194206,
                          "license":  "Unlicense",
                          "source_url":  "https://github.com/yt-dlp/yt-dlp"
+                     },
+                     {
+                         "id":  "yt-dlp-ejs",
+                         "version":  "0.9.0",
+                         "file":  "yt_dlp_ejs-0.9.0-py3-none-any.whl",
+                         "sha256":  "26645e3c6ef8cf9fe1ecd99fbbc56c4e2571ee00d0e405bf042b8ceeed55659b",
+                         "size":  48415,
+                         "license":  "Unlicense AND MIT AND ISC",
+                         "source_url":  "https://github.com/yt-dlp/ejs"
                      }
                  ]
 }

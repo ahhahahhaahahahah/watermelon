@@ -63,6 +63,43 @@ pub fn parse_container(value: &Value, fallback_title: &str) -> ParsedContainer {
     }
 }
 
+/// Collects the video heights an item can actually be downloaded at.
+///
+/// yt-dlp lists storyboards and still images among the formats; they are not
+/// video streams and must never become a quality choice. A flat playlist entry
+/// carries no formats at all, so an empty result means "unknown".
+fn video_heights(value: &Value) -> Vec<u32> {
+    let mut heights = Vec::new();
+    for key in ["formats", "requested_formats"] {
+        let Some(formats) = value.get(key).and_then(Value::as_array) else {
+            continue;
+        };
+        for format in formats {
+            let vcodec = format
+                .get("vcodec")
+                .and_then(Value::as_str)
+                .unwrap_or("none");
+            if vcodec == "none" || vcodec == "images" {
+                continue;
+            }
+            if format.get("ext").and_then(Value::as_str) == Some("mhtml") {
+                continue;
+            }
+            let Some(height) = format.get("height").and_then(Value::as_u64) else {
+                continue;
+            };
+            if height == 0 || height > u32::MAX as u64 {
+                continue;
+            }
+            heights.push(height as u32);
+        }
+    }
+    heights.sort_unstable();
+    heights.dedup();
+    heights.reverse();
+    heights
+}
+
 /// Converts one yt-dlp entry into a manifest item.
 pub fn parse_entry(
     value: &Value,
@@ -141,5 +178,6 @@ pub fn parse_entry(
         duration_seconds,
         thumbnail_url,
         already_downloaded,
+        video_heights: video_heights(value),
     })
 }

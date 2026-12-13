@@ -42,7 +42,7 @@ pub use network::{
     ProxySettings,
 };
 pub use options::{
-    Aria2cOptions, AudioFormat, Container, DownloadOptions, FormatPreset, SponsorBlockMode,
+    Aria2cOptions, AudioFormat, Container, DownloadOptions, Quality, SponsorBlockMode,
 };
 pub use profile::Profile;
 pub use progress::{JobProgress, TaskProgress, TransferPhase};

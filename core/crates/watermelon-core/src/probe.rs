@@ -12,7 +12,7 @@ use chrono::{DateTime, Duration, Utc};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use watermelon_domain::{DownloadOptions, EngineId, JobManifest, JobSource, ProbeId};
-use watermelon_engine_api::{EngineEvent, EventSink, ProbeRequest, SharedSink};
+use watermelon_engine_api::{EngineEvent, EventSink, ProbeRequest, ResolvedCookies, SharedSink};
 use watermelon_ports::{CoreEvent, CoreWarning, EventBus, LogEntry, LogLevel, ProbeEvent};
 
 const SESSION_TTL_MINUTES: i64 = 60;
@@ -103,8 +103,10 @@ impl ProbeService {
                 }
             };
 
+            let cookie_session = engine_context.cookies.clone();
             match engine.probe(request, engine_context, shared).await {
                 Ok(outcome) => {
+                    persist_cookies(context.as_ref(), &cookie_session).await;
                     let now = Utc::now();
                     let session = ProbeSession {
                         id: probe_id,
@@ -125,6 +127,7 @@ impl ProbeService {
                     }));
                 }
                 Err(error) => {
+                    persist_cookies(context.as_ref(), &cookie_session).await;
                     logger.log(
                         LogEntry::new(LogLevel::Warn, "probe", "probe failed")
                             .field("probe_id", probe_id.to_string())
@@ -166,6 +169,19 @@ impl ProbeService {
         let now = Utc::now();
         let mut sessions = self.sessions.lock().await;
         sessions.retain(|_, session| session.expires_at >= now);
+    }
+}
+
+/// Writes cookie rotation produced by a probe back to the jar it came from.
+async fn persist_cookies(context: &CoreContext, cookies: &Option<ResolvedCookies>) {
+    let Some(cookies) = cookies else {
+        return;
+    };
+    if let Err(error) = context.network.persist_materialized(cookies).await {
+        context.logger.log(
+            LogEntry::new(LogLevel::Warn, "network", "cookie jar refresh failed")
+                .field("error", error),
+        );
     }
 }
 
