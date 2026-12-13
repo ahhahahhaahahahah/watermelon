@@ -714,6 +714,21 @@ impl Scheduler {
     }
 
     async fn resume_job(&mut self, job_id: watermelon_domain::JobId) {
+        // A pause requested during postprocessing is deferred: the process is
+        // still running and the task has not been parked yet. Resuming before
+        // it exits must cancel the pending pause, otherwise the task would park
+        // itself after the job was already queued again.
+        let mut deferred = false;
+        for active in self.active.values() {
+            if active.job_id == job_id
+                && active.stop_reason.load(Ordering::SeqCst) == STOP_PAUSE
+                && active.postprocessing.load(Ordering::SeqCst)
+            {
+                active.stop_reason.store(STOP_NONE, Ordering::SeqCst);
+                deferred = true;
+            }
+        }
+
         let Ok(tasks) = self
             .context
             .tasks
@@ -738,6 +753,11 @@ impl Scheduler {
         }
 
         self.set_job_state(job_id, JobState::Queued).await;
+        if deferred {
+            // The running task will finalize on its own. The job must leave the
+            // queue state so the completion transition is accepted.
+            self.set_job_state(job_id, JobState::Running).await;
+        }
         self.publish_job_progress(job_id);
     }
 
