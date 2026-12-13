@@ -24,6 +24,11 @@ public static class Requests
         QuickDownload = new QuickDownloadRequest { RequestId = requestId, Url = url },
     };
 
+    public static Request CancelProbe(string probeId) => new()
+    {
+        ProbeCancel = new ProbeCancelRequest { ProbeId = probeId },
+    };
+
     public static Request CreateJob(
         string requestId,
         string probeId,

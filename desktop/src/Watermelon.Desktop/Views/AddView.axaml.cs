@@ -7,55 +7,61 @@ namespace Watermelon.Desktop.Views;
 /// <summary>
 /// Add page view.
 ///
-/// The view owns the measured spacer that centers the composer. The view model
-/// only reports whether the page has other content; pixels and the transition
-/// stay in the presentation layer.
+/// The view owns the measured spacer that centers the composer. It recomputes
+/// the spacer from the actual layout of the other children, so the composer
+/// returns to the middle as soon as the last card or download disappears. The
+/// view model only reports whether the composer is alone; pixels and the
+/// transition stay in the presentation layer.
 /// </summary>
 public partial class AddView : UserControl
 {
-    private INotifyPropertyChanged? _viewModel;
-
     public AddView()
     {
         InitializeComponent();
-        DataContextChanged += (_, _) => AttachViewModel();
+        ContentPanel.LayoutUpdated += (_, _) => UpdateOffset();
         SizeChanged += (_, _) => UpdateOffset();
-    }
-
-    private void AttachViewModel()
-    {
-        if (_viewModel is not null)
-        {
-            _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
-        }
-        _viewModel = DataContext as INotifyPropertyChanged;
-        if (_viewModel is not null)
-        {
-            _viewModel.PropertyChanged += OnViewModelPropertyChanged;
-        }
-        UpdateOffset();
-    }
-
-    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
-    {
-        if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(AddViewModel.IsComposerCentered))
-        {
-            UpdateOffset();
-        }
+        DataContextChanged += (_, _) => UpdateOffset();
     }
 
     private void UpdateOffset()
     {
         if (DataContext is not AddViewModel viewModel)
         {
-            return;
-        }
-        if (!viewModel.IsComposerCentered || Bounds.Height <= 0)
-        {
             ComposerSpacer.Height = 0;
             return;
         }
-        var contentHeight = ContentPanel.DesiredSize.Height - ComposerSpacer.Height;
-        ComposerSpacer.Height = Math.Max(0, (Bounds.Height - contentHeight) / 2);
+
+        var target = 0.0;
+        if (viewModel.IsComposerCentered && Bounds.Height > 0)
+        {
+            var content = ContentHeight();
+            var margin = ContentPanel.Margin;
+            var available = Bounds.Height - margin.Top - margin.Bottom;
+            target = Math.Max(0, (available - content) / 2 - ContentPanel.Spacing);
+        }
+
+        // The transition animates the height. Writing the same value again would
+        // restart it on every layout pass, so only a real change is applied.
+        if (Math.Abs(ComposerSpacer.Height - target) > 0.5)
+        {
+            ComposerSpacer.Height = target;
+        }
+    }
+
+    /// <summary>Height of every child except the spacer, including gaps.</summary>
+    private double ContentHeight()
+    {
+        var height = 0.0;
+        var count = 0;
+        foreach (var child in ContentPanel.Children)
+        {
+            if (ReferenceEquals(child, ComposerSpacer))
+            {
+                continue;
+            }
+            height += child.DesiredSize.Height;
+            count++;
+        }
+        return height + ContentPanel.Spacing * Math.Max(0, count - 1);
     }
 }

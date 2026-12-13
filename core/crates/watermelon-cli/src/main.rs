@@ -12,11 +12,12 @@ use watermelon_ipc::pipe::pipe_name;
 use watermelon_ipc::proto::{
     event, probe_event_dto, probe_run_request, request, CookieJarIdRequest, CookiesCollectRequest,
     CookiesImportRequest, DiagnosticsExportRequest, DownloadOptionsDto, EmptyResponse,
-    JobListRequest, LibraryRecentRequest, LogsTailRequest, NetworkProxyDto, NetworkTestRequest,
-    OutputRootGetRequest, OutputRootSetRequest, ProbeRunRequest, QuickDownloadRequest, Request,
-    Response, SearchSourceDto, SettingsGetRequest, SettingsPatchRequest, SystemInfoRequest,
-    TaskListRequest, ToolsActivateRequest, ToolsCheckRequest, ToolsInstallRequest,
-    ToolsListRequest, UpdateStatusRequest, UpdatesRunRequest,
+    JobIdRequest, JobListRequest, LibraryRecentRequest, LogsTailRequest, NetworkProxyDto,
+    NetworkTestRequest, OutputRootGetRequest, OutputRootSetRequest, ProbeRunRequest,
+    QuickDownloadRequest, Request, Response, SearchSourceDto, SettingsGetRequest,
+    SettingsPatchRequest, SystemInfoRequest, SystemSnapshotRequest, TaskListRequest,
+    ToolsActivateRequest, ToolsCheckRequest, ToolsInstallRequest, ToolsListRequest,
+    UpdateStatusRequest, UpdatesRunRequest,
 };
 
 #[derive(Parser, Debug)]
@@ -46,6 +47,13 @@ enum Command {
         #[arg(long, default_value_t = 200)]
         limit: u32,
     },
+    /// Removes a job and its partial files.
+    Remove {
+        #[arg(long)]
+        job: String,
+    },
+    /// Prints the choices a new job accepts.
+    Catalog,
     /// Lists recent library entries.
     Library {
         #[arg(long, default_value_t = 20)]
@@ -65,6 +73,9 @@ enum Command {
         /// `best`, `audio`, or a height such as `1080p`.
         #[arg(long, default_value = "best")]
         quality: String,
+        /// Audio format used when quality is `audio`.
+        #[arg(long, default_value = "mp3")]
+        audio_format: String,
     },
     /// Downloads a URL with the default quality through the core.
     Download {
@@ -220,6 +231,24 @@ async fn run(arguments: Arguments) -> Result<(), String> {
             )
             .await?,
         )?,
+        Command::Remove { job } => render(
+            call(
+                &client,
+                Request {
+                    kind: Some(request::Kind::JobsRemove(JobIdRequest { job_id: job })),
+                },
+            )
+            .await?,
+        )?,
+        Command::Catalog => render(
+            call(
+                &client,
+                Request {
+                    kind: Some(request::Kind::SystemSnapshot(SystemSnapshotRequest {})),
+                },
+            )
+            .await?,
+        )?,
         Command::Library { limit } => render(
             call(
                 &client,
@@ -241,7 +270,11 @@ async fn run(arguments: Arguments) -> Result<(), String> {
             .await?;
             wait_probe(&client, &probe_id).await?;
         }
-        Command::Add { url, quality } => {
+        Command::Add {
+            url,
+            quality,
+            audio_format,
+        } => {
             let Some(quality) = Quality::parse(&quality) else {
                 return Err(format!("unknown quality `{quality}`"));
             };
@@ -256,7 +289,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
                             probe_id,
                             profile_id: String::new(),
                             title: String::new(),
-                            options: Some(download_options(quality)),
+                            options: Some(download_options(quality, &audio_format)),
                             selection: Vec::new(),
                         },
                     )),
@@ -638,11 +671,11 @@ async fn start_probe(
 /// Download options for a headless job.
 ///
 /// They mirror the desktop defaults so a CLI job and a UI job with the same
-/// quality behave identically.
-fn download_options(quality: Quality) -> DownloadOptionsDto {
+/// quality behave identically. The audio format only matters for an audio job.
+fn download_options(quality: Quality, audio_format: &str) -> DownloadOptionsDto {
     DownloadOptionsDto {
         quality: quality.as_str(),
-        audio_format: "mp3".to_string(),
+        audio_format: audio_format.to_string(),
         embed_metadata: true,
         retries: 3,
         concurrent_fragments: 1,
@@ -814,11 +847,46 @@ fn render(response: Response) -> Result<(), String> {
         }
         Some(watermelon_ipc::proto::response::Kind::Jobs(list)) => {
             for job in list.jobs {
+                let speed = job
+                    .progress
+                    .as_ref()
+                    .map(|progress| progress.speed_bytes_per_second)
+                    .unwrap_or(0);
+                let eta = match job.progress.as_ref() {
+                    Some(progress) if progress.has_eta => progress.eta_seconds.to_string(),
+                    _ => "-".to_string(),
+                };
+                let quality = job
+                    .options
+                    .as_ref()
+                    .map(|options| options.quality.clone())
+                    .unwrap_or_default();
+                let audio = job
+                    .options
+                    .as_ref()
+                    .map(|options| options.audio_format.clone())
+                    .unwrap_or_default();
                 println!(
-                    "{}  {:24}  {}/{}  {}",
-                    job.id, job.state, job.completed_tasks, job.manifest_total, job.title
+                    "{}  {:24}  {}/{}  {}B/s  eta {}  {}/{}  {}",
+                    job.id,
+                    job.state,
+                    job.completed_tasks,
+                    job.manifest_total,
+                    speed,
+                    eta,
+                    quality,
+                    audio,
+                    job.title
                 );
             }
+            Ok(())
+        }
+        Some(watermelon_ipc::proto::response::Kind::Snapshot(snapshot)) => {
+            if let Some(catalog) = &snapshot.options_catalog {
+                println!("audio formats {}", catalog.audio_formats.join(","));
+                println!("default audio {}", catalog.default_audio_format);
+            }
+            println!("jobs {}", snapshot.jobs.len());
             Ok(())
         }
         Some(watermelon_ipc::proto::response::Kind::Tasks(list)) => {

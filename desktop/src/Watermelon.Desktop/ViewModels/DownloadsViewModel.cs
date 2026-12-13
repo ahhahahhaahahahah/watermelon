@@ -2,7 +2,6 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Watermelon.CoreClient;
-using Watermelon.Desktop.Localization;
 using Watermelon.Desktop.Models;
 using Watermelon.Desktop.Services;
 using Watermelon.Ipc.V1;
@@ -10,25 +9,20 @@ using Watermelon.Ipc.V1;
 namespace Watermelon.Desktop.ViewModels;
 
 /// <summary>
-/// Downloads section of the add page: jobs with live progress, task drill-down
-/// and commands.
+/// Downloads section of the add page.
 ///
-/// It is a section, not a page, so it has no navigation entry. Progress events
-/// update wrappers in place, so a hundred ticks per second do not rebuild the
-/// list.
+/// A row carries everything the section renders: the scheduler already pushes
+/// an aggregate with speed and remaining time, so the section never queries
+/// task detail. Rows are reconciled by id, so a progress tick updates a row in
+/// place instead of rebuilding the list.
 /// </summary>
 public sealed partial class DownloadsViewModel : ViewModelBase
 {
     private readonly CoreHostService _host;
-
-    [ObservableProperty]
-    private JobRow? _selectedJob;
+    private int _loadVersion;
 
     [ObservableProperty]
     private string _error = string.Empty;
-
-    [ObservableProperty]
-    private bool _isLoading;
 
     public DownloadsViewModel(CoreHostService host)
     {
@@ -37,107 +31,91 @@ public sealed partial class DownloadsViewModel : ViewModelBase
 
     public ObservableCollection<JobRow> Jobs { get; } = new();
 
-    public ObservableCollection<TaskRow> Tasks { get; } = new();
-
     public bool HasJobs => Jobs.Count > 0;
 
-    public bool HasSelection => SelectedJob is not null;
-
-    public string EmptyLabel => Localizer.Instance["downloads.empty"];
-
+    /// <summary>
+    /// Loads the job list.
+    ///
+    /// A snapshot can arrive while an earlier load is still running, so only the
+    /// newest answer is applied. The continuation stays on the caller's context:
+    /// the collection is bound to the UI and must be mutated from it.
+    /// </summary>
     public async Task LoadAsync(CancellationToken cancellationToken)
     {
-        IsLoading = true;
+        var version = ++_loadVersion;
         try
         {
             var response = Responses.EnsureSuccess(
-                await _host.CallAsync(Requests.Jobs(200), cancellationToken).ConfigureAwait(false));
+                await _host.CallAsync(Requests.Jobs(200), cancellationToken));
+            if (version != _loadVersion)
+            {
+                return;
+            }
             if (response.KindCase == Response.KindOneofCase.Jobs)
             {
-                Jobs.Clear();
-                foreach (var job in response.Jobs.Jobs)
-                {
-                    Jobs.Add(new JobRow(job));
-                }
-                if (SelectedJob is not null && Jobs.All(job => job.Id != SelectedJob.Id))
-                {
-                    SelectedJob = null;
-                }
-                OnPropertyChanged(nameof(HasJobs));
+                Reconcile(response.Jobs.Jobs);
             }
         }
         catch (Exception error)
         {
-            Error = error.Message;
-        }
-        finally
-        {
-            IsLoading = false;
-        }
-    }
-
-    partial void OnSelectedJobChanged(JobRow? value)
-    {
-        Tasks.Clear();
-        OnPropertyChanged(nameof(HasSelection));
-        if (value is not null)
-        {
-            _ = LoadTasksAsync(value);
-        }
-    }
-
-    private async Task LoadTasksAsync(JobRow job)
-    {
-        try
-        {
-            var response = Responses.EnsureSuccess(
-                await _host.CallAsync(Requests.Tasks(job.Id, 0, 500), CancellationToken.None)
-                    .ConfigureAwait(false));
-            if (response.KindCase == Response.KindOneofCase.Tasks)
+            if (version == _loadVersion)
             {
-                Tasks.Clear();
-                foreach (var task in response.Tasks.Tasks)
-                {
-                    Tasks.Add(new TaskRow(task));
-                }
+                Error = error.Message;
             }
         }
-        catch (Exception error)
+    }
+
+    /// <summary>
+    /// Reconciles the list with a stored job set.
+    ///
+    /// Existing rows keep their position and their visual tree; missing rows are
+    /// appended and rows the core no longer knows are removed.
+    /// </summary>
+    private void Reconcile(IEnumerable<JobDto> jobs)
+    {
+        var seen = new HashSet<string>();
+        foreach (var dto in jobs)
         {
-            Error = error.Message;
+            seen.Add(dto.Id);
+            var row = Jobs.FirstOrDefault(item => item.Id == dto.Id);
+            if (row is null)
+            {
+                Jobs.Add(new JobRow(dto));
+            }
+            else
+            {
+                row.Update(dto);
+            }
         }
+        for (var index = Jobs.Count - 1; index >= 0; index--)
+        {
+            if (!seen.Contains(Jobs[index].Id))
+            {
+                Jobs.RemoveAt(index);
+            }
+        }
+        OnPropertyChanged(nameof(HasJobs));
     }
 
     [RelayCommand]
-    private async Task PauseAsync(JobRow? job)
+    private Task PauseAsync(JobRow? job)
     {
-        if (job is null)
-        {
-            return;
-        }
-        await RunAsync(Requests.PauseJob(job.Id));
+        return job is null ? Task.CompletedTask : RunAsync(Requests.PauseJob(job.Id));
     }
 
     [RelayCommand]
-    private async Task ResumeAsync(JobRow? job)
+    private Task ResumeAsync(JobRow? job)
     {
-        if (job is null)
-        {
-            return;
-        }
-        await RunAsync(Requests.ResumeJob(job.Id));
+        return job is null ? Task.CompletedTask : RunAsync(Requests.ResumeJob(job.Id));
     }
 
-    [RelayCommand]
-    private async Task CancelAsync(JobRow? job)
-    {
-        if (job is null)
-        {
-            return;
-        }
-        await RunAsync(Requests.CancelJob(job.Id));
-    }
-
+    /// <summary>
+    /// Removes a job.
+    ///
+    /// The row disappears immediately; the core cancels any runner, deletes the
+    /// stored job and discards its staging. A failure reloads the list so the UI
+    /// never keeps a row the core still owns.
+    /// </summary>
     [RelayCommand]
     private async Task RemoveAsync(JobRow? job)
     {
@@ -145,23 +123,19 @@ public sealed partial class DownloadsViewModel : ViewModelBase
         {
             return;
         }
-        await RunAsync(Requests.RemoveJob(job.Id));
+        Error = string.Empty;
         Jobs.Remove(job);
         OnPropertyChanged(nameof(HasJobs));
-        if (SelectedJob == job)
+        try
         {
-            SelectedJob = null;
+            Responses.EnsureSuccess(
+                await _host.CallAsync(Requests.RemoveJob(job.Id), CancellationToken.None));
         }
-    }
-
-    [RelayCommand]
-    private async Task RetryFailedAsync(JobRow? job)
-    {
-        if (job is null)
+        catch (Exception error)
         {
-            return;
+            Error = error.Message;
+            await LoadAsync(CancellationToken.None);
         }
-        await RunAsync(Requests.RetryFailed(job.Id));
     }
 
     private async Task RunAsync(Request request)
@@ -182,59 +156,60 @@ public sealed partial class DownloadsViewModel : ViewModelBase
         switch (value.KindCase)
         {
             case Event.KindOneofCase.JobChanged:
-                var dto = value.JobChanged.Job;
-                var row = Jobs.FirstOrDefault(job => job.Id == dto.Id);
-                if (row is null)
-                {
-                    Jobs.Insert(0, new JobRow(dto));
-                    OnPropertyChanged(nameof(HasJobs));
-                }
-                else
-                {
-                    row.Update(dto);
-                }
+                ApplyJob(value.JobChanged.Job);
                 break;
             case Event.KindOneofCase.JobProgress:
-                var progress = value.JobProgress;
-                var jobRow = Jobs.FirstOrDefault(job => job.Id == progress.JobId);
-                jobRow?.UpdateProgress(progress);
+                ApplyProgress(value.JobProgress);
                 break;
-            case Event.KindOneofCase.TaskChanged:
-                var taskDto = value.TaskChanged.Task;
-                if (SelectedJob is not null && taskDto.JobId == SelectedJob.Id)
-                {
-                    var taskRow = Tasks.FirstOrDefault(task => task.Id == taskDto.Id);
-                    if (taskRow is null)
-                    {
-                        Tasks.Add(new TaskRow(taskDto));
-                    }
-                    else
-                    {
-                        taskRow.Update(taskDto);
-                    }
-                }
-                break;
-            case Event.KindOneofCase.TaskProgress:
-                var taskProgress = value.TaskProgress;
-                if (SelectedJob is not null && taskProgress.JobId == SelectedJob.Id)
-                {
-                    Tasks.FirstOrDefault(task => task.Id == taskProgress.TaskId)
-                        ?.UpdateProgress(taskProgress);
-                }
+            case Event.KindOneofCase.JobRemoved:
+                RemoveRow(value.JobRemoved.JobId);
                 break;
         }
     }
 
+    private void ApplyJob(JobDto? dto)
+    {
+        if (dto is null)
+        {
+            return;
+        }
+        var row = Jobs.FirstOrDefault(job => job.Id == dto.Id);
+        if (row is null)
+        {
+            Jobs.Insert(0, new JobRow(dto));
+            OnPropertyChanged(nameof(HasJobs));
+        }
+        else
+        {
+            row.Update(dto);
+        }
+    }
+
+    private void ApplyProgress(JobProgressDto? progress)
+    {
+        if (progress is null)
+        {
+            return;
+        }
+        Jobs.FirstOrDefault(job => job.Id == progress.JobId)?.UpdateProgress(progress);
+    }
+
+    private void RemoveRow(string id)
+    {
+        var row = Jobs.FirstOrDefault(job => job.Id == id);
+        if (row is null)
+        {
+            return;
+        }
+        Jobs.Remove(row);
+        OnPropertyChanged(nameof(HasJobs));
+    }
+
     public override void RefreshLocalization()
     {
-        OnPropertyChanged(nameof(EmptyLabel));
         foreach (var job in Jobs)
         {
             job.RefreshLocalization();
-        }
-        foreach (var task in Tasks)
-        {
-            task.RefreshLocalization();
         }
         base.RefreshLocalization();
     }

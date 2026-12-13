@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Watermelon.Desktop.Localization;
 using Watermelon.Desktop.Services;
@@ -7,59 +6,43 @@ using Watermelon.Ipc.V1;
 namespace Watermelon.Desktop.Models;
 
 /// <summary>
-/// Observable job row. The UI mutates these wrappers from events; the wire DTO
-/// stays immutable.
+/// Observable download row.
+///
+/// A row owns every label the downloads section renders. The aggregate progress
+/// arrives with the job itself and with every scheduler tick, so the row never
+/// asks the core for task detail.
 /// </summary>
 public sealed partial class JobRow : ObservableObject
 {
+    private ulong _speedBytesPerSecond;
+    private ulong _etaSeconds;
+    private bool _hasEta;
+
+    [ObservableProperty]
+    private string _title = string.Empty;
+
     [ObservableProperty]
     private string _state = "queued";
 
     [ObservableProperty]
-    private ulong _completedTasks;
-
-    [ObservableProperty]
-    private ulong _failedTasks;
+    private string _errorMessage = string.Empty;
 
     [ObservableProperty]
     private double _progress;
 
     [ObservableProperty]
-    private string _speed = "-";
-
-    [ObservableProperty]
-    private string _eta = "-";
+    private string _liveDetail = string.Empty;
 
     public JobRow(JobDto dto)
     {
         Id = dto.Id;
         SourceUrl = dto.Source;
-        Title = string.IsNullOrWhiteSpace(dto.Title) ? dto.Source : dto.Title;
-        EngineId = dto.EngineId;
-        Total = dto.ManifestTotal;
-        CreatedAt = dto.CreatedAt;
-        ErrorCode = dto.Error?.Code ?? string.Empty;
-        ErrorMessage = dto.Error?.Message ?? string.Empty;
         Update(dto);
     }
 
     public string Id { get; }
 
     public string SourceUrl { get; }
-
-    public string Title { get; }
-
-    public string EngineId { get; }
-
-    public ulong Total { get; }
-
-    public string CreatedAt { get; }
-
-    public string ErrorCode { get; }
-
-    public string ErrorMessage { get; }
-
-    public ObservableCollection<TaskRow> Tasks { get; } = new();
 
     public string StateLabel => State switch
     {
@@ -77,38 +60,88 @@ public sealed partial class JobRow : ObservableObject
         _ => State,
     };
 
-    public string ProgressLabel => Total == 0
-        ? "-"
-        : $"{CompletedTasks}/{Total}";
+    /// <summary>True while the row reports live transfer information.</summary>
+    public bool ShowLiveDetail => State == "running";
 
-    public bool IsActive => State is "queued" or "running" or "paused" or "interrupted";
+    /// <summary>
+    /// Progress is meaningful only while work is in flight or stopped midway.
+    ///
+    /// A finished row shows the title and the state label alone, so a completed
+    /// download never leaves a full progress bar or a stale speed behind.
+    /// </summary>
+    public bool ShowProgress => State is "running" or "paused" or "interrupted";
 
-    /// <summary>Refreshes computed labels after a language change.</summary>
-    public void RefreshLocalization()
-    {
-        OnPropertyChanged(string.Empty);
-    }
+    public bool CanPause => State is "queued" or "running";
+
+    public bool CanResume => State is "paused" or "interrupted" or "failed" or "completed_with_errors";
+
+    public bool CanRemove => State != "completed";
 
     public void Update(JobDto dto)
     {
+        Title = string.IsNullOrWhiteSpace(dto.Title) ? dto.Source : dto.Title;
         State = dto.State;
-        CompletedTasks = dto.CompletedTasks;
-        FailedTasks = dto.FailedTasks;
-        Progress = Formatters.Percent(dto.CompletedTasks + dto.FailedTasks, dto.ManifestTotal);
-        OnPropertyChanged(nameof(StateLabel));
-        OnPropertyChanged(nameof(ProgressLabel));
-        OnPropertyChanged(nameof(IsActive));
+        ErrorMessage = dto.Error?.Message ?? string.Empty;
+        ApplyProgress(dto.Progress);
+        NotifyComputed();
     }
 
     public void UpdateProgress(JobProgressDto progress)
     {
-        CompletedTasks = progress.CompletedTasks;
-        FailedTasks = progress.FailedTasks;
-        Progress = Formatters.Percent(
-            progress.CompletedTasks + progress.FailedTasks,
-            progress.TotalTasks == 0 ? Total : progress.TotalTasks);
-        Speed = Formatters.Speed(progress.SpeedBytesPerSecond);
-        Eta = progress.HasEta ? Formatters.Duration(progress.EtaSeconds) : "-";
-        OnPropertyChanged(nameof(ProgressLabel));
+        ApplyProgress(progress);
+        NotifyComputed();
+    }
+
+    private void ApplyProgress(JobProgressDto? progress)
+    {
+        if (progress is null)
+        {
+            return;
+        }
+        if (progress.TotalBytes > 0)
+        {
+            Progress = Formatters.Percent(progress.DownloadedBytes, progress.TotalBytes);
+        }
+        else if (progress.TotalTasks > 0)
+        {
+            Progress = Formatters.Percent(
+                progress.CompletedTasks + progress.FailedTasks,
+                progress.TotalTasks);
+        }
+        _speedBytesPerSecond = progress.SpeedBytesPerSecond;
+        _etaSeconds = progress.EtaSeconds;
+        _hasEta = progress.HasEta;
+        LiveDetail = BuildLiveDetail();
+    }
+
+    private string BuildLiveDetail()
+    {
+        var parts = new List<string>();
+        if (_hasEta && _etaSeconds > 0)
+        {
+            parts.Add(Localizer.Instance.Format("downloads.eta", Formatters.Duration(_etaSeconds)));
+        }
+        if (_speedBytesPerSecond > 0)
+        {
+            parts.Add(Formatters.Speed(_speedBytesPerSecond));
+        }
+        return string.Join("  ·  ", parts);
+    }
+
+    private void NotifyComputed()
+    {
+        OnPropertyChanged(nameof(StateLabel));
+        OnPropertyChanged(nameof(ShowLiveDetail));
+        OnPropertyChanged(nameof(ShowProgress));
+        OnPropertyChanged(nameof(CanPause));
+        OnPropertyChanged(nameof(CanResume));
+        OnPropertyChanged(nameof(CanRemove));
+    }
+
+    /// <summary>Refreshes computed labels after a language change.</summary>
+    public void RefreshLocalization()
+    {
+        LiveDetail = BuildLiveDetail();
+        OnPropertyChanged(nameof(StateLabel));
     }
 }

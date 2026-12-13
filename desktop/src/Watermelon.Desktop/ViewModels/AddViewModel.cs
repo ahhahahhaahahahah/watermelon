@@ -69,7 +69,7 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
     private string _selectedQuality = "best";
 
     [ObservableProperty]
-    private string _audioFormat = "mp3";
+    private string _audioFormat = string.Empty;
 
     [ObservableProperty]
     private bool _audioOnly;
@@ -91,7 +91,8 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
     /// <summary>Qualities offered for the current selection, best first.</summary>
     public ObservableCollection<string> QualityOptions { get; } = new() { "best" };
 
-    public string[] AudioFormats { get; } = { "mp3", "m4a", "opus", "flac", "wav" };
+    /// <summary>Audio formats the core accepts, in display order.</summary>
+    public ObservableCollection<string> AudioFormats { get; } = new();
 
     /// <summary>True when the source produced more than one item to choose from.</summary>
     public bool ShowItems => IsAdvanced && Items.Count > 1;
@@ -99,19 +100,54 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
     /// <summary>True after the user asked for explicit download options.</summary>
     public bool ShowQuality => IsAdvanced;
 
+    /// <summary>Heading of the option card: a video height or an audio format.</summary>
+    public string OptionsTitle => AudioOnly
+        ? Localizer.Instance["add.audio_format"]
+        : Localizer.Instance["add.quality"];
+
     public bool CanCreate =>
-        IsAdvanced && Items.Any(item => item.IsSelected) && !IsCreating && !string.IsNullOrEmpty(_probeId);
+        IsAdvanced
+        && Items.Any(item => item.IsSelected)
+        && !IsCreating
+        && !string.IsNullOrEmpty(_probeId)
+        && (!AudioOnly || !string.IsNullOrEmpty(AudioFormat));
 
     /// <summary>True when the selection exposes no concrete heights.</summary>
     public bool ShowQualityHint => ShowQuality && QualityOptions.Count <= 1 && !AudioOnly;
 
     /// <summary>True while the composer is the only content on the page.</summary>
-    public bool IsComposerCentered =>
-        !IsAdvanced
-        && !IsQuickStarting
-        && string.IsNullOrEmpty(Status)
-        && Items.Count == 0
-        && !Downloads.HasJobs;
+    public bool IsComposerCentered => !IsAdvanced && !Downloads.HasJobs;
+
+    /// <summary>
+    /// Publishes the audio formats the core accepts.
+    ///
+    /// The list is owned by the core, so a new format or a second engine reaches
+    /// the desktop without a client change.
+    /// </summary>
+    public void ApplyOptionsCatalog(DownloadOptionsCatalogDto? catalog)
+    {
+        var formats = catalog is null
+            ? new List<string>()
+            : catalog.AudioFormats
+                .Where(value => !string.IsNullOrWhiteSpace(value))
+                .ToList();
+        if (!formats.SequenceEqual(AudioFormats))
+        {
+            AudioFormats.Clear();
+            foreach (var format in formats)
+            {
+                AudioFormats.Add(format);
+            }
+        }
+        var preferred = catalog?.DefaultAudioFormat ?? string.Empty;
+        if (string.IsNullOrEmpty(AudioFormat) || !AudioFormats.Contains(AudioFormat))
+        {
+            AudioFormat = AudioFormats.Contains(preferred)
+                ? preferred
+                : AudioFormats.FirstOrDefault() ?? string.Empty;
+        }
+        OnPropertyChanged(nameof(CanCreate));
+    }
 
     public async Task LoadAsync(CancellationToken cancellationToken)
     {
@@ -128,17 +164,22 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(IsComposerCentered));
     }
 
-    partial void OnIsQuickStartingChanged(bool value) => OnPropertyChanged(nameof(IsComposerCentered));
+    partial void OnAudioOnlyChanged(bool value)
+    {
+        OnPropertyChanged(nameof(OptionsTitle));
+        OnPropertyChanged(nameof(ShowQualityHint));
+        OnPropertyChanged(nameof(CanCreate));
+    }
 
-    partial void OnAudioOnlyChanged(bool value) => OnPropertyChanged(nameof(ShowQualityHint));
-
-    partial void OnStatusChanged(string value) => OnPropertyChanged(nameof(IsComposerCentered));
+    partial void OnAudioFormatChanged(string value) => OnPropertyChanged(nameof(CanCreate));
 
     /// <summary>
     /// Downloads the whole source with the default quality.
     ///
     /// The client sends one request; probing and job creation happen in the
-    /// core, and the resulting job arrives as a normal event.
+    /// core, and the resulting job arrives as a normal event. The configuration
+    /// cards disappear immediately, and an inspection started by the explicit
+    /// path is cancelled so two probes never compete for the same URL.
     /// </summary>
     [RelayCommand]
     private async Task QuickDownloadAsync()
@@ -155,6 +196,10 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
         IsQuickStarting = true;
         Error = string.Empty;
         Status = Localizer.Instance["add.preparing"];
+        IsAdvanced = false;
+        Title = string.Empty;
+        ResetItems();
+        await CancelProbeAsync();
         try
         {
             if (string.IsNullOrEmpty(_quickRequestId))
@@ -179,6 +224,31 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
             IsQuickStarting = false;
         }
     }
+
+    /// <summary>
+    /// Stops the inspection started by the configuration path.
+    ///
+    /// A finished probe has no session left to cancel; the core answers with an
+    /// error and no further handling is needed.
+    /// </summary>
+    private async Task CancelProbeAsync()
+    {
+        var probeId = _probeId;
+        _probeId = string.Empty;
+        if (string.IsNullOrEmpty(probeId))
+        {
+            return;
+        }
+        try
+        {
+            await _host.CallAsync(Requests.CancelProbe(probeId), CancellationToken.None);
+        }
+        catch (InvalidOperationException)
+        {
+            // The core is not connected; the probe dies with the connection.
+        }
+    }
+
     /// <summary>Starts an explicit inspection and reveals the option cards.</summary>
     [RelayCommand]
     private async Task ConfigureAsync()
@@ -196,8 +266,8 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
         IsInspecting = true;
         Error = string.Empty;
         Status = Localizer.Instance["add.inspecting"];
+        await CancelProbeAsync();
         ResetItems();
-        _probeId = string.Empty;
         _requestId = Guid.NewGuid().ToString("N");
         try
         {
@@ -397,12 +467,11 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
         };
     }
 
-    /// <summary>Routes job and task events to the downloads section.</summary>
+    /// <summary>Applies one probe event to the item list.</summary>
     public void HandleEvent(Event value)
     {
         if (value.KindCase != Event.KindOneofCase.Probe)
         {
-            Downloads.HandleEvent(value);
             return;
         }
 

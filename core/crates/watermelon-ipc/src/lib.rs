@@ -18,3 +18,13 @@ pub mod proto {
 pub use framing::{read_frame, write_frame, FrameError, MAX_FRAME_BYTES};
 pub use pipe::pipe_name;
 pub use server::{ConnectionObserver, CoreEventBus, IpcServer, RequestHandler};
+
+/// Protocol version the core speaks.
+///
+/// A client negotiates the major version and uses the minor version to know
+/// which optional additions the core supports.
+pub const PROTOCOL_MAJOR: u32 = 1;
+pub const PROTOCOL_MINOR: u32 = 2;
+
+/// Human readable protocol version reported by diagnostics and the CLI.
+pub const PROTOCOL_VERSION: &str = "1.2";

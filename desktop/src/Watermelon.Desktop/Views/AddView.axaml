@@ -89,18 +89,20 @@
 
       <Border Classes="card" IsVisible="{Binding ShowQuality}">
         <StackPanel Spacing="12">
-          <TextBlock Text="{loc:Loc add.quality}" Classes="h2" />
-          <Grid ColumnDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="12">
+          <TextBlock Text="{Binding OptionsTitle}" Classes="h2" />
+          <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="12">
+            <!-- One selector is visible at a time, so the card keeps a single
+                 choice in a single place instead of growing a second control. -->
             <ComboBox Grid.Column="0" Width="160"
                       ItemsSource="{Binding QualityOptions}"
                       SelectedItem="{Binding SelectedQuality}"
-                      IsEnabled="{Binding !AudioOnly}" />
-            <CheckBox Grid.Column="1" Content="{loc:Loc add.audio}"
-                      IsChecked="{Binding AudioOnly}" />
-            <ComboBox Grid.Column="2" Width="120"
+                      IsVisible="{Binding !AudioOnly}" />
+            <ComboBox Grid.Column="0" Width="160"
                       ItemsSource="{Binding AudioFormats}"
                       SelectedItem="{Binding AudioFormat}"
                       IsVisible="{Binding AudioOnly}" />
+            <CheckBox Grid.Column="1" Content="{loc:Loc add.audio}"
+                      IsChecked="{Binding AudioOnly}" />
             <Button Grid.Column="3" Classes="primary"
                     Command="{Binding CreateCommand}"
                     IsEnabled="{Binding CanCreate}">

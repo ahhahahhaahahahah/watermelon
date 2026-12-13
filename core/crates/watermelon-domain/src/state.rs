@@ -89,7 +89,10 @@ impl JobState {
                 Queued | Canceled | Completed | CompletedWithErrors | Failed
             ),
             Interrupted => matches!(next, Queued | Canceled | Failed),
-            Completed | CompletedWithErrors | Failed | Canceled => false,
+            // A failed job can be retried by the user. The automatic settle
+            // path never performs this transition.
+            CompletedWithErrors | Failed => matches!(next, Queued),
+            Completed | Canceled => false,
         }
     }
 

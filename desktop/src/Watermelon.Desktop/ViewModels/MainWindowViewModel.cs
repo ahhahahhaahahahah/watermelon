@@ -102,6 +102,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             Settings.Apply(snapshot.Settings ?? new SettingsDto());
             Settings.ApplyOutputRoot(snapshot.OutputRoot);
+            Add.ApplyOptionsCatalog(snapshot.OptionsCatalog);
             _theme.Apply(snapshot.Settings?.Theme ?? "system");
             _ = Add.Downloads.LoadAsync(CancellationToken.None);
             _ = Settings.LoadCookiesAsync();
@@ -111,9 +112,20 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void OnEvent(Event value)
     {
+        // The downloads section renders job aggregates only. Task-level events
+        // are a headless detail and must not reach the desktop thread.
+        if (value.KindCase is Event.KindOneofCase.TaskChanged or Event.KindOneofCase.TaskProgress)
+        {
+            return;
+        }
         Avalonia.Threading.Dispatcher.UIThread.Post(() =>
         {
-            Add.HandleEvent(value);
+            if (value.KindCase == Event.KindOneofCase.Probe)
+            {
+                Add.HandleEvent(value);
+                return;
+            }
+            Add.Downloads.HandleEvent(value);
             if (value.KindCase == Event.KindOneofCase.SettingsChanged)
             {
                 var settings = value.SettingsChanged.Settings;
@@ -140,9 +152,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         });
     }
 
+    /// <summary>
+    /// Raises the shutdown request on the UI thread.
+    ///
+    /// The installer event arrives on the pipe reader, but closing the window
+    /// and the application lifetime is UI work.
+    /// </summary>
     private void OnShutdownRequested()
     {
-        ShutdownRequested?.Invoke();
+        Avalonia.Threading.Dispatcher.UIThread.Post(() => ShutdownRequested?.Invoke());
     }
 
     private void OnLocalizerChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)

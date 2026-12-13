@@ -122,6 +122,14 @@ impl EventBus for DomainEventBus {
                     },
                 )),
             }),
+            CoreEvent::JobRemoved(job_id) => Some(Event {
+                seq: 0,
+                kind: Some(event::Kind::JobRemoved(
+                    watermelon_ipc::proto::JobRemovedEvent {
+                        job_id: job_id.to_string(),
+                    },
+                )),
+            }),
             CoreEvent::Warning(warning) => Some(Event {
                 seq: 0,
                 kind: Some(event::Kind::Warning(watermelon_ipc::proto::WarningEvent {

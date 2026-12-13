@@ -13,9 +13,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::framing::{read_frame, write_frame, FrameError};
 use crate::proto::{event, frame, request, response, Event, Frame, HelloAck, Request, Response};
+use crate::{PROTOCOL_MAJOR, PROTOCOL_MINOR};
 
-const PROTOCOL_MAJOR: u32 = 1;
-const PROTOCOL_MINOR: u32 = 1;
 const EVENT_BUFFER: usize = 4096;
 
 #[async_trait]

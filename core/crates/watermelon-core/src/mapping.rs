@@ -6,18 +6,18 @@
 use std::collections::BTreeMap;
 
 use watermelon_domain::{
-    AppSettings, Artifact, CookieJar, CookieMode, CookieSettings, DownloadOptions, Job,
-    JobManifest, JobProgress, Language, LibraryEntry, MediaItem, NamingTemplates, NetworkSettings,
-    Profile, ProxyEndpoint, ProxyMode, ProxyScheme, ProxySettings, Task, TaskProgress, ThemeMode,
-    ToolchainRecord, UpdateStatus,
+    AppSettings, Artifact, AudioFormat, CookieJar, CookieMode, CookieSettings, DownloadOptions,
+    Job, JobManifest, JobProgress, Language, LibraryEntry, MediaItem, NamingTemplates,
+    NetworkSettings, Profile, ProxyEndpoint, ProxyMode, ProxyScheme, ProxySettings, Task,
+    TaskProgress, ThemeMode, ToolchainRecord, UpdateStatus,
 };
 use watermelon_ipc::proto::{
-    probe_event_dto, ArtifactDto, CookieJarDto, DownloadOptionsDto, ErrorDto, JobDto,
-    JobProgressDto, LibraryEntryDto, LogsDto, NamingTemplatesDto, NetworkProxyDto,
-    NetworkSettingsDto, NetworkTestDto, ProbeEventDto, ProbeFinishedEventDto, ProbeItemDto,
-    ProbeItemEventDto, ProbeProgressEventDto, ProfileDto, SettingsDto, SettingsPatch, TaskDto,
-    TaskProgressDto, ToolchainComponentDto, ToolchainDto, UpdateApplicationDto, UpdateStatusDto,
-    UpdateToolchainDto,
+    probe_event_dto, ArtifactDto, CookieJarDto, DownloadOptionsCatalogDto, DownloadOptionsDto,
+    ErrorDto, JobDto, JobProgressDto, LibraryEntryDto, LogsDto, NamingTemplatesDto,
+    NetworkProxyDto, NetworkSettingsDto, NetworkTestDto, ProbeEventDto, ProbeFinishedEventDto,
+    ProbeItemDto, ProbeItemEventDto, ProbeProgressEventDto, ProfileDto, SettingsDto, SettingsPatch,
+    TaskDto, TaskProgressDto, ToolchainComponentDto, ToolchainDto, UpdateApplicationDto,
+    UpdateStatusDto, UpdateToolchainDto,
 };
 use watermelon_ports::{ProbeEvent, ProxyTest};
 
@@ -120,6 +120,18 @@ pub fn job_to_dto(job: &Job, progress: Option<&JobProgress>) -> JobDto {
         error: job.error.as_ref().map(error_to_dto),
         completed_tasks: progress.map(|value| value.completed_tasks).unwrap_or(0),
         failed_tasks: progress.map(|value| value.failed_tasks).unwrap_or(0),
+        progress: progress.map(job_progress_to_dto),
+    }
+}
+
+/// Wire form of the choices a new job accepts.
+pub fn options_catalog_to_dto() -> DownloadOptionsCatalogDto {
+    DownloadOptionsCatalogDto {
+        audio_formats: AudioFormat::ALL
+            .iter()
+            .map(|value| value.as_str().to_string())
+            .collect(),
+        default_audio_format: AudioFormat::default().as_str().to_string(),
     }
 }
 

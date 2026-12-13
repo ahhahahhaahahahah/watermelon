@@ -337,6 +337,7 @@ message SnapshotDto {
   ToolchainDto toolchain = 7;
   OutputRootDto output_root = 8;
   repeated TaskProgressDto progress = 9;
+  DownloadOptionsCatalogDto options_catalog = 10;
 }
 
 message ProbeStartedDto {
@@ -378,6 +379,8 @@ message JobDto {
   ErrorDto error = 11;
   uint64 completed_tasks = 12;
   uint64 failed_tasks = 13;
+  /// Aggregate transfer state at the time the job was serialized.
+  JobProgressDto progress = 14;
 }
 
 message JobListDto {
@@ -429,6 +432,13 @@ message LibraryEntryDto {
 
 message LibraryListDto {
   repeated LibraryEntryDto entries = 1;
+}
+
+/// Choices the core accepts for a new job. The client renders this list
+/// instead of carrying its own copy of the supported values.
+message DownloadOptionsCatalogDto {
+  repeated string audio_formats = 1;
+  string default_audio_format = 2;
 }
 
 message DownloadOptionsDto {
@@ -604,6 +614,7 @@ message Event {
     ToolchainInstallProgressEvent toolchain_install_progress = 11;
     SettingsChangedEvent settings_changed = 12;
     UpdateChangedEvent update_changed = 13;
+    JobRemovedEvent job_removed = 14;
   }
 }
 
@@ -613,6 +624,10 @@ message SettingsChangedEvent {
 
 message UpdateChangedEvent {
   UpdateStatusDto status = 1;
+}
+
+message JobRemovedEvent {
+  string job_id = 1;
 }
 
 message ToolchainInstallProgressEvent {

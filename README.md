@@ -41,13 +41,16 @@ on uninstall.
 ```powershell
 watermelon-cli info
 watermelon-cli add https://example.com/video --quality 1080p
+watermelon-cli add https://example.com/video --quality audio --audio-format flac
 watermelon-cli download https://example.com/video
 watermelon-cli output
 watermelon-cli output-set --path C:\Downloads\Watermelon
 watermelon-cli probe https://example.com/video
 watermelon-cli search "query" --limit 10
+watermelon-cli catalog
 watermelon-cli jobs
 watermelon-cli tasks --job <job-id>
+watermelon-cli remove --job <job-id>
 watermelon-cli settings
 watermelon-cli settings-set --theme dark --language russian
 watermelon-cli update-check
@@ -69,6 +72,9 @@ watermelon-cli logs --lines 200
 watermelon-cli shutdown
 ```
 
+`catalog` prints the choices a new job accepts, so a headless client never
+carries its own copy of the supported audio formats.
+
 The CLI connects to the same core as the desktop application. Only one core
 instance owns a data directory; the application and the CLI share it. Every
 operation available in the desktop application is available over the same
@@ -84,16 +90,18 @@ sends one request: the core probes the URL and creates a job with the best
 available quality. **Set options** starts an explicit inspection and reveals the
 quality card; the items card appears only when the source resolves to more than
 one item, such as a playlist. The composer stays centered while the page is
-empty and glides up when options or downloads appear.
+empty and glides back to the middle when the last card or download disappears.
 
 Downloads are rendered inside the add page, below the composer. There is no
-separate queue tab: the same jobs, tasks and commands live in one place. The
-sidebar has only **Add** and **Settings**.
+separate queue tab and no row selection: every row carries its own pause,
+resume and remove actions, and the scheduler pushes an aggregate with speed and
+remaining time. A finished row shows only its title and state. The sidebar has
+only **Add** and **Settings**.
 
-Closing the window hides it to the tray. Minimizing does the same. The window
-is never destroyed, so opening it from the tray always restores the same live
-window. Quitting from the tray ends the client; the core keeps working so a
-download is never interrupted by closing a window.
+Closing the window hides it to the tray. Minimizing keeps the window on the
+taskbar. The window is never destroyed, so opening it from the tray always
+restores the same live window. Quitting from the tray ends the client; the core
+keeps working so a download is never interrupted by closing a window.
 
 ## Settings
 
@@ -153,9 +161,11 @@ its playlist and index.
 A probe reports the video heights that actually exist for an item, highest
 first. The explicit configuration path offers only those heights, and for a
 mixed selection only the heights every selected item has. `best` and `audio`
-remain abstract choices. A flat playlist entry carries no format metadata, so
-those items download the best available quality per item. The quick download
-path always uses `best`.
+remain abstract choices. Selecting **Audio only** replaces the height selector
+with the audio format selector; the format list comes from the core, so a new
+format or a second engine needs no client change. A flat playlist entry carries
+no format metadata, so those items download the best available quality per
+item. The quick download path always uses `best`.
 
 ## Behavior
 
@@ -164,6 +174,8 @@ path always uses `best`.
   is never interrupted by closing a window. Use `watermelon-cli shutdown` to
   stop the core.
 - Pause keeps partial files so a task can resume; cancel removes staging.
+- Removing a job cancels its runner, deletes the stored job and discards its
+  staging. Every connected client drops the row on the removal event.
 - A task is complete only after its files are moved and recorded in the library.
 - The library is a core record used for duplicate detection and is available
   through `watermelon-cli library`; the desktop application does not render it.

@@ -13,9 +13,9 @@ namespace Watermelon.Desktop;
 /// <summary>
 /// Application lifetime and tray ownership.
 ///
-/// The window is never destroyed by a close or a minimize: it is hidden and the
-/// same instance is shown again from the tray. Only an explicit quit or an
-/// installer restart ends the process.
+/// Closing the window hides it and the same instance is shown again from the
+/// tray; minimizing keeps the window on the taskbar. Only an explicit quit or
+/// an installer restart ends the process.
 /// </summary>
 public partial class App : Application, IDisposable
 {
@@ -40,7 +40,6 @@ public partial class App : Application, IDisposable
             desktop.MainWindow = window;
             desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
             window.Closing += OnWindowClosing;
-            window.PropertyChanged += OnWindowPropertyChanged;
             _main.ShutdownRequested += OnShutdownRequested;
             desktop.Exit += (_, _) => Dispose();
             CreateTray();
@@ -89,14 +88,6 @@ public partial class App : Application, IDisposable
         _window?.Hide();
     }
 
-    private void OnWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
-    {
-        if (e.Property == Window.WindowStateProperty && _window?.WindowState == WindowState.Minimized)
-        {
-            _window.Hide();
-        }
-    }
-
     private void OnTrayOpen(object? sender, EventArgs e)
     {
         if (_window is null)
@@ -136,7 +127,6 @@ public partial class App : Application, IDisposable
         if (_window is not null)
         {
             _window.Closing -= OnWindowClosing;
-            _window.PropertyChanged -= OnWindowPropertyChanged;
             _window = null;
         }
         if (_tray is not null)

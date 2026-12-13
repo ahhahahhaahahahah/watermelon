@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use chrono::Utc;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio_util::sync::CancellationToken;
 use watermelon_application::{build_job, BuildJobParams};
 use watermelon_domain::{
@@ -550,6 +550,7 @@ impl ApiService {
             toolchain,
             output_root: output_root.as_ref().map(output_root_dto),
             progress,
+            options_catalog: Some(mapping::options_catalog_to_dto()),
         }))
     }
 
@@ -594,7 +595,7 @@ impl ApiService {
 
         Self::ok(response::Kind::SystemInfo(SystemInfoDto {
             core_version: env!("CARGO_PKG_VERSION").to_string(),
-            protocol_version: "1.1".to_string(),
+            protocol_version: watermelon_ipc::PROTOCOL_VERSION.to_string(),
             os: self.context.os.clone(),
             data_dir: data_dir.to_string_lossy().to_string(),
             database_size_bytes: database_size,
@@ -702,17 +703,32 @@ impl ApiService {
         }
     }
 
+    /// Removes a job through the scheduler.
+    ///
+    /// The scheduler owns active runners, so it cancels them, deletes the job
+    /// and answers once the row is gone. The client never observes a job that
+    /// is deleted while its runner still writes files.
     async fn jobs_remove(&self, job_id: String) -> Response {
         let Ok(id) = job_id.parse::<JobId>() else {
             return Self::error("request.invalid_id", "job id is malformed");
         };
-        let _ = self.scheduler.send(SchedulerCommand::CancelJob(id)).await;
-        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-        if let Err(error) = self.context.store.delete_job(id).await {
-            return Self::error("store.error", error.to_string());
+        let (completion, result) = oneshot::channel();
+        if self
+            .scheduler
+            .send(SchedulerCommand::RemoveJob {
+                job_id: id,
+                completion,
+            })
+            .await
+            .is_err()
+        {
+            return Self::error("scheduler.unavailable", "the scheduler is not running");
         }
-        self.context.progress.clear_job(id);
-        Self::empty()
+        match result.await {
+            Ok(Ok(())) => Self::empty(),
+            Ok(Err(error)) => Self::error("store.error", error),
+            Err(_) => Self::error("scheduler.unavailable", "the scheduler did not answer"),
+        }
     }
 
     async fn tasks_list(&self, payload: watermelon_ipc::proto::TaskListRequest) -> Response {
@@ -1133,7 +1149,7 @@ impl ApiService {
             .map(|record| record.set_id);
         let payload = serde_json::json!({
             "core_version": env!("CARGO_PKG_VERSION"),
-            "protocol_version": "1.1",
+            "protocol_version": watermelon_ipc::PROTOCOL_VERSION,
             "os": self.context.os,
             "arch": std::env::consts::ARCH,
             "data_dir": self.context.data_dir.to_string_lossy(),

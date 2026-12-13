@@ -1,8 +1,8 @@
 //! Progress cache.
 //!
 //! Task progress is high frequency and never written to the database on every
-//! tick. The cache keeps the latest observation per task and aggregated counts
-//! per job so snapshots are cheap.
+//! tick. The cache keeps the latest observation per task and aggregates it per
+//! job, so a snapshot and a progress tick are both cheap to build.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -15,9 +15,8 @@ struct JobCounters {
     completed: u64,
     failed: u64,
     total: u64,
-    downloaded: u64,
-    total_bytes: u64,
-    speed: u64,
+    finished_downloaded: u64,
+    finished_total: u64,
 }
 
 pub struct ProgressCache {
@@ -33,6 +32,7 @@ impl ProgressCache {
         }
     }
 
+    /// Stores the newest observation of a running task.
     pub fn update_task(&self, progress: TaskProgress) {
         if let Ok(mut tasks) = self.tasks.lock() {
             tasks.insert(progress.task_id, progress);
@@ -46,9 +46,13 @@ impl ProgressCache {
             .and_then(|tasks| tasks.get(&id).cloned())
     }
 
-    pub fn remove_task(&self, id: TaskId) {
+    /// Drops a task observation without touching the job counters.
+    ///
+    /// A paused, cancelled or retried task is not a result: only its live
+    /// contribution disappears from the aggregate.
+    pub fn task_stopped(&self, task_id: TaskId) {
         if let Ok(mut tasks) = self.tasks.lock() {
-            tasks.remove(&id);
+            tasks.remove(&task_id);
         }
     }
 
@@ -58,7 +62,18 @@ impl ProgressCache {
         }
     }
 
-    pub fn task_finished(&self, job: JobId, failed: bool, downloaded: u64, total: u64) {
+    /// Records a finished task and removes its live observation.
+    pub fn task_finished(
+        &self,
+        task_id: TaskId,
+        job: JobId,
+        failed: bool,
+        downloaded: u64,
+        total: u64,
+    ) {
+        if let Ok(mut tasks) = self.tasks.lock() {
+            tasks.remove(&task_id);
+        }
         if let Ok(mut jobs) = self.jobs.lock() {
             let counters = jobs.entry(job).or_default();
             if failed {
@@ -66,47 +81,57 @@ impl ProgressCache {
             } else {
                 counters.completed += 1;
             }
-            counters.downloaded = counters.downloaded.saturating_add(downloaded);
-            counters.total_bytes = counters.total_bytes.saturating_add(total);
+            counters.finished_downloaded = counters.finished_downloaded.saturating_add(downloaded);
+            counters.finished_total = counters.finished_total.saturating_add(total);
         }
     }
 
-    pub fn set_speed(&self, job: JobId, speed: u64) {
-        if let Ok(mut jobs) = self.jobs.lock() {
-            jobs.entry(job).or_default().speed = speed;
-        }
-    }
-
+    /// Aggregates one job.
+    ///
+    /// Speed is the sum of every live task, and remaining time is derived from
+    /// the bytes the job still has to move. A job with no live task and no
+    /// counters is unknown and returns `None`.
     pub fn get(&self, job: JobId) -> Option<JobProgress> {
+        let tasks = self.tasks.lock().ok()?;
         let jobs = self.jobs.lock().ok()?;
-        let counters = jobs.get(&job)?;
-        let remaining = counters
-            .total
-            .saturating_sub(counters.completed + counters.failed);
-        let eta = if counters.speed > 0 && counters.total_bytes > counters.downloaded {
-            Some((counters.total_bytes - counters.downloaded) / counters.speed)
-        } else if remaining == 0 {
+        let counters = jobs.get(&job);
+        let mut speed = 0u64;
+        let mut downloaded = counters.map(|value| value.finished_downloaded).unwrap_or(0);
+        let mut total = counters.map(|value| value.finished_total).unwrap_or(0);
+        let mut total_tasks = counters.map(|value| value.total).unwrap_or(0);
+        let mut live = false;
+        for progress in tasks.values().filter(|value| value.job_id == job) {
+            live = true;
+            speed = speed.saturating_add(progress.speed_bytes_per_second.unwrap_or(0));
+            downloaded = downloaded.saturating_add(progress.downloaded_bytes.unwrap_or(0));
+            if let Some(value) = progress.total_bytes {
+                total = total.saturating_add(value);
+            }
+            total_tasks = total_tasks.max(u64::from(progress.item_count));
+        }
+        if counters.is_none() && !live {
+            return None;
+        }
+        let completed = counters.map(|value| value.completed).unwrap_or(0);
+        let failed = counters.map(|value| value.failed).unwrap_or(0);
+        let remaining = total_tasks.saturating_sub(completed + failed);
+        let eta = if total_tasks > 0 && remaining == 0 {
             Some(0)
+        } else if speed > 0 && total > downloaded {
+            Some((total - downloaded) / speed)
         } else {
             None
         };
         Some(JobProgress {
             job_id: job,
-            completed_tasks: counters.completed,
-            failed_tasks: counters.failed,
-            total_tasks: counters.total,
-            downloaded_bytes: counters.downloaded,
-            total_bytes: counters.total_bytes,
-            speed_bytes_per_second: counters.speed,
+            completed_tasks: completed,
+            failed_tasks: failed,
+            total_tasks,
+            downloaded_bytes: downloaded,
+            total_bytes: total,
+            speed_bytes_per_second: speed,
             eta_seconds: eta,
         })
-    }
-
-    pub fn all(&self) -> Vec<JobProgress> {
-        let Ok(jobs) = self.jobs.lock() else {
-            return Vec::new();
-        };
-        jobs.keys().filter_map(|job| self.get(*job)).collect()
     }
 
     pub fn snapshot_tasks(&self) -> Vec<TaskProgress> {
@@ -116,7 +141,11 @@ impl ProgressCache {
             .unwrap_or_default()
     }
 
+    /// Removes every observation and counter of a job.
     pub fn clear_job(&self, job: JobId) {
+        if let Ok(mut tasks) = self.tasks.lock() {
+            tasks.retain(|_, progress| progress.job_id != job);
+        }
         if let Ok(mut jobs) = self.jobs.lock() {
             jobs.remove(&job);
         }

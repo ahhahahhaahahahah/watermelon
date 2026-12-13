@@ -56,6 +56,9 @@ pub enum CoreEvent {
     LibraryChanged(LibraryEntry),
     SettingsChanged(AppSettings),
     UpdateChanged(UpdateStatus),
+    /// A job was removed by the user. Clients drop the row instead of waiting
+    /// for a snapshot.
+    JobRemoved(JobId),
     Warning(CoreWarning),
     /// The core is stopping. `for_update` tells a client that an installer is
     /// about to replace application files, so the client must exit instead of
@@ -83,6 +86,7 @@ impl CoreEvent {
             CoreEvent::TaskChanged(task) => Some(task.job_id),
             CoreEvent::TaskProgress(progress) => Some(progress.job_id),
             CoreEvent::JobProgress(progress) => Some(progress.job_id),
+            CoreEvent::JobRemoved(job_id) => Some(*job_id),
             _ => None,
         }
     }

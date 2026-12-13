@@ -6,20 +6,20 @@
 //! the state update happen under the same database lock.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use watermelon_application::{FinalizeRequest, Finalizer};
 use watermelon_domain::{
-    EngineErrorInfo, EngineErrorKind, ErrorInfo, JobState, Task, TaskId, TaskProgress, TaskState,
-    TransferPhase,
+    EngineErrorInfo, EngineErrorKind, ErrorInfo, JobId, JobState, Task, TaskId, TaskProgress,
+    TaskState, TransferPhase,
 };
 use watermelon_engine_api::{DownloadRequest, Engine, EngineEvent, EventSink, SharedSink};
 use watermelon_ports::{CoreEvent, CoreWarning, LogEntry, LogLevel, TaskStore};
@@ -53,6 +53,11 @@ pub enum SchedulerCommand {
     CancelTask(TaskId),
     RetryTask(TaskId),
     RetryFailed(watermelon_domain::JobId),
+    /// Removes a job and answers with the store result.
+    RemoveJob {
+        job_id: JobId,
+        completion: oneshot::Sender<Result<(), String>>,
+    },
     TaskFinished(TaskFinished),
     Shutdown,
 }
@@ -87,6 +92,7 @@ pub struct Scheduler {
 }
 
 struct ActiveTask {
+    job_id: JobId,
     cancel: CancellationToken,
     stop_reason: Arc<AtomicU8>,
     handle: Option<JoinHandle<()>>,
@@ -149,6 +155,10 @@ impl Scheduler {
             SchedulerCommand::CancelTask(task_id) => self.cancel_task(task_id).await,
             SchedulerCommand::RetryTask(task_id) => self.retry_task(task_id).await,
             SchedulerCommand::RetryFailed(job_id) => self.retry_failed(job_id).await,
+            SchedulerCommand::RemoveJob { job_id, completion } => {
+                let result = self.remove_job(job_id).await;
+                let _ = completion.send(result);
+            }
             SchedulerCommand::TaskFinished(finished) => self.task_finished(finished).await,
             SchedulerCommand::Shutdown => {}
         }
@@ -162,6 +172,28 @@ impl Scheduler {
             );
         }
         self.fill().await;
+        self.publish_progress();
+    }
+
+    /// Publishes one aggregate per job that has a running task.
+    ///
+    /// Engine ticks arrive far more often than a client can render, so the
+    /// aggregate is sampled once per scheduler tick instead of per task event.
+    fn publish_progress(&self) {
+        let mut jobs: Vec<JobId> = self.active.values().map(|task| task.job_id).collect();
+        jobs.sort();
+        jobs.dedup();
+        for job_id in jobs {
+            self.publish_job_progress(job_id);
+        }
+    }
+
+    fn publish_job_progress(&self, job_id: JobId) {
+        if let Some(progress) = self.context.progress.get(job_id) {
+            self.context
+                .events
+                .publish(CoreEvent::JobProgress(progress));
+        }
     }
 
     /// Creates tasks from manifests in bounded windows.
@@ -431,6 +463,7 @@ impl Scheduler {
         self.active.insert(
             task.id,
             ActiveTask {
+                job_id: task.job_id,
                 cancel,
                 stop_reason,
                 handle: Some(handle),
@@ -473,17 +506,35 @@ impl Scheduler {
     async fn task_finished(&mut self, finished: TaskFinished) {
         self.active.remove(&finished.task_id);
 
+        // A removed job has no counters and no rows left. A runner that was
+        // already in flight must not recreate them.
+        if self
+            .context
+            .store
+            .get_job(finished.job_id)
+            .await
+            .ok()
+            .flatten()
+            .is_none()
+        {
+            return;
+        }
+
         match &finished.outcome {
             TaskOutcome::Completed { downloaded, total } => {
-                self.context
-                    .progress
-                    .task_finished(finished.job_id, false, *downloaded, *total);
+                self.context.progress.task_finished(
+                    finished.task_id,
+                    finished.job_id,
+                    false,
+                    *downloaded,
+                    *total,
+                );
             }
             TaskOutcome::Failed { error, transient } => {
-                self.context
-                    .progress
-                    .task_finished(finished.job_id, true, 0, 0);
                 if *transient {
+                    // A transient failure is a retry, not a result: the task
+                    // keeps its slot and only its live progress is dropped.
+                    self.context.progress.task_stopped(finished.task_id);
                     if let Some(task) = self
                         .context
                         .tasks
@@ -498,6 +549,14 @@ impl Scheduler {
                                 .insert(finished.task_id, Instant::now() + backoff);
                         }
                     }
+                } else {
+                    self.context.progress.task_finished(
+                        finished.task_id,
+                        finished.job_id,
+                        true,
+                        0,
+                        0,
+                    );
                 }
                 self.context.logger.log(
                     LogEntry::new(LogLevel::Warn, "scheduler", "task failed")
@@ -506,15 +565,12 @@ impl Scheduler {
                         .field("message", error.message.clone()),
                 );
             }
-            TaskOutcome::Canceled => {}
+            TaskOutcome::Canceled => {
+                self.context.progress.task_stopped(finished.task_id);
+            }
         }
 
-        if let Some(progress) = self.context.progress.get(finished.job_id) {
-            self.context
-                .events
-                .publish(CoreEvent::JobProgress(progress));
-        }
-
+        self.publish_job_progress(finished.job_id);
         self.settle_job(finished.job_id).await;
     }
 
@@ -634,6 +690,7 @@ impl Scheduler {
         }
 
         self.set_job_state(job_id, JobState::Paused).await;
+        self.publish_job_progress(job_id);
     }
 
     async fn resume_job(&mut self, job_id: watermelon_domain::JobId) {
@@ -661,6 +718,7 @@ impl Scheduler {
         }
 
         self.set_job_state(job_id, JobState::Queued).await;
+        self.publish_job_progress(job_id);
     }
 
     async fn cancel_job(&mut self, job_id: watermelon_domain::JobId) {
@@ -774,6 +832,50 @@ impl Scheduler {
         self.context.events.publish(CoreEvent::JobChanged(updated));
     }
 
+    /// Removes a job and every trace of it.
+    ///
+    /// Active runners are cancelled first. A runner that already passed the
+    /// engine call checks its token and the stored job before finalizing, so no
+    /// file appears for a job the user removed.
+    async fn remove_job(&mut self, job_id: JobId) -> Result<(), String> {
+        let Some(job) = self
+            .context
+            .store
+            .get_job(job_id)
+            .await
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(());
+        };
+        let output_root = self.resolve_output_root(&job).await.ok();
+
+        for active in self.active.values() {
+            if active.job_id == job_id {
+                active.stop_reason.store(STOP_CANCEL, Ordering::SeqCst);
+                active.cancel.cancel();
+            }
+        }
+        self.active.retain(|_, active| active.job_id != job_id);
+
+        self.context
+            .store
+            .delete_job(job_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        self.context.progress.clear_job(job_id);
+
+        if let Some((root, _)) = output_root {
+            let _ = self
+                .context
+                .fs
+                .remove_dir_all(&job_staging_dir(&root, job_id))
+                .await;
+        }
+
+        self.context.events.publish(CoreEvent::JobRemoved(job_id));
+        Ok(())
+    }
+
     async fn shutdown_active(&mut self) {
         let mut handles: Vec<JoinHandle<()>> = Vec::new();
         for (_, mut active) in self.active.drain() {
@@ -831,11 +933,7 @@ async fn run_task(run: TaskRun) -> TaskOutcome {
         };
     };
 
-    let staging = output_root
-        .join(".watermelon")
-        .join("staging")
-        .join(job.id.to_string())
-        .join(task.id.to_string());
+    let staging = task_staging_dir(&output_root, job.id, task.id);
 
     if let Err(error) = context.fs.create_dir_all(&staging).await {
         return TaskOutcome::Failed {
@@ -933,30 +1031,8 @@ async fn run_task(run: TaskRun) -> TaskOutcome {
 
     if let Err(error) = &download_result {
         if error.kind() == EngineErrorKind::Canceled || cancel.is_cancelled() {
-            let reason = stop_reason.load(Ordering::SeqCst);
-            let mut updated = task.clone();
-            let target = match reason {
-                STOP_PAUSE => TaskState::Paused,
-                STOP_SHUTDOWN => TaskState::Interrupted,
-                _ => TaskState::Canceled,
-            };
-            if updated.state.can_transition_to(target) {
-                updated.state = target;
-            }
-            updated.updated_at = Utc::now();
-            updated.finished_at = Some(Utc::now());
-            let _ = context.tasks.update_task(&updated).await;
-            context.events.publish(CoreEvent::TaskChanged(updated));
-
-            // Pause and shutdown keep partial files so the task can resume;
-            // an explicit cancel discards staging.
-            if target == TaskState::Canceled {
-                let _ = context.fs.remove_dir_all(&staging).await;
-            }
-            return match target {
-                TaskState::Paused | TaskState::Interrupted => TaskOutcome::Canceled,
-                _ => TaskOutcome::Canceled,
-            };
+            let target = stop_target(stop_reason.load(Ordering::SeqCst));
+            return stop_task(&context, &task, target, &staging).await;
         }
 
         let mut updated = task.clone();
@@ -988,6 +1064,21 @@ async fn run_task(run: TaskRun) -> TaskOutcome {
             error: error.info.clone(),
             transient,
         };
+    }
+
+    // A removal can land while the engine is finishing. The job row may already
+    // be gone, so finalization must not run for it.
+    if cancel.is_cancelled()
+        || context
+            .store
+            .get_job(task.job_id)
+            .await
+            .ok()
+            .flatten()
+            .is_none()
+    {
+        let target = stop_target(stop_reason.load(Ordering::SeqCst));
+        return stop_task(&context, &task, target, &staging).await;
     }
 
     let mut finalizing = task.clone();
@@ -1072,6 +1163,53 @@ fn sink_item_count(job: &watermelon_domain::Job) -> u32 {
     job.manifest_total.min(u32::MAX as u64) as u32
 }
 
+/// Staging directory of one task.
+///
+/// Staging lives under the output folder so a resumed task keeps its partial
+/// file, and so removing a job can discard everything it produced.
+fn task_staging_dir(output_root: &Path, job_id: JobId, task_id: TaskId) -> PathBuf {
+    job_staging_dir(output_root, job_id).join(task_id.to_string())
+}
+
+fn job_staging_dir(output_root: &Path, job_id: JobId) -> PathBuf {
+    output_root
+        .join(".watermelon")
+        .join("staging")
+        .join(job_id.to_string())
+}
+
+/// Task state that matches the reason a runner was stopped.
+fn stop_target(reason: u8) -> TaskState {
+    match reason {
+        STOP_PAUSE => TaskState::Paused,
+        STOP_SHUTDOWN => TaskState::Interrupted,
+        _ => TaskState::Canceled,
+    }
+}
+
+/// Records the stopped state and drops partial files for an explicit cancel.
+///
+/// Pause and shutdown keep staging so the task can resume; a cancel discards it.
+async fn stop_task(
+    context: &Arc<CoreContext>,
+    task: &Task,
+    target: TaskState,
+    staging: &Path,
+) -> TaskOutcome {
+    let mut updated = task.clone();
+    if updated.state.can_transition_to(target) {
+        updated.state = target;
+    }
+    updated.updated_at = Utc::now();
+    updated.finished_at = Some(Utc::now());
+    let _ = context.tasks.update_task(&updated).await;
+    context.events.publish(CoreEvent::TaskChanged(updated));
+    if target == TaskState::Canceled {
+        let _ = context.fs.remove_dir_all(staging).await;
+    }
+    TaskOutcome::Canceled
+}
+
 struct TaskSink {
     context: Arc<CoreContext>,
     task_id: TaskId,
@@ -1094,9 +1232,6 @@ impl EventSink for TaskSink {
                 if let Some(total) = progress.total_bytes {
                     self.total
                         .store(total, std::sync::atomic::Ordering::Relaxed);
-                }
-                if let Some(speed) = progress.speed_bytes_per_second {
-                    self.context.progress.set_speed(self.job_id, speed);
                 }
                 progress.task_id = self.task_id;
                 progress.job_id = self.job_id;

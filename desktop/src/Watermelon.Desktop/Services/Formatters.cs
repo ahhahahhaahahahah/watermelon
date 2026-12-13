@@ -25,7 +25,7 @@ public static class Formatters
 
     public static string Speed(ulong bytesPerSecond)
     {
-        return bytesPerSecond == 0 ? "-" : $"{Bytes(bytesPerSecond)}/s";
+        return bytesPerSecond == 0 ? string.Empty : $"{Bytes(bytesPerSecond)}/s";
     }
 
     public static string Duration(ulong seconds)

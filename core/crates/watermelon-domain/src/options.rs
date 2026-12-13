@@ -118,6 +118,12 @@ pub enum AudioFormat {
 }
 
 impl AudioFormat {
+    /// Every format the engine layer accepts, in display order.
+    ///
+    /// The download options catalog is built from this list, so a new format
+    /// reaches every client without a protocol change.
+    pub const ALL: [Self; 5] = [Self::Mp3, Self::M4a, Self::Opus, Self::Flac, Self::Wav];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Mp3 => "mp3",
