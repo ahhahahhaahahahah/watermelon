@@ -8,12 +8,11 @@
 
   <StackPanel Spacing="12">
 
-    <Grid ColumnDefinitions="*,Auto">
-      <TextBlock Grid.Column="0" Text="{loc:Loc downloads.title}" Classes="h2" />
-      <TextBlock Grid.Column="1" Text="{Binding Error}" Classes="caption"
-                 Foreground="{DynamicResource DangerBrush}"
-                 IsVisible="{Binding Error, Converter={StaticResource NotEmpty}}" />
-    </Grid>
+    <!-- The add page owns the section heading and its collapse control, so the
+         list starts with its own status line. -->
+    <TextBlock Text="{Binding Error}" Classes="caption"
+               Foreground="{DynamicResource DangerBrush}"
+               IsVisible="{Binding Error, Converter={StaticResource NotEmpty}}" />
 
     <!-- Rows carry their own actions: the section has no selection state, so a
          command is one click away on the row it belongs to. -->

@@ -54,7 +54,7 @@ watermelon-cli tasks --job <job-id>
 watermelon-cli remove --job <job-id>
 watermelon-cli settings
 watermelon-cli settings-set --theme dark --language russian
-watermelon-cli settings-set --quick-fixed true --quick-height 1080 --quick-no-ads true
+watermelon-cli settings-set --quick-cap true --quick-height 1080 --quick-no-ads true
 watermelon-cli update-check
 watermelon-cli update
 watermelon-cli diagnostics
@@ -88,25 +88,25 @@ typed channel, so the core can run headless.
 ## Desktop
 
 The add page has one composer. The brand sits above the input instead of a page
-heading, and the header carries only one control: a gear on the left that opens
-settings and becomes the back arrow inside them. Pasting a link and pressing
-**Download now** sends one request: the core probes the URL and creates a job
-with the best available quality. **Set options** starts an explicit inspection
-and reveals the quality card; the items card appears only when the source
-resolves to more than one item, such as a playlist. The composer stays centered
-while the page is empty and glides back to the middle when the last card or
-download disappears.
+heading, and the window has no visible header: a gear in the empty strip above
+the composer opens settings, and it disappears inside them because that page
+carries its own back arrow. Pasting a link and pressing **Download now** sends
+one request: the core probes the URL and creates a job with the best available
+quality. **Set options** starts an explicit inspection and reveals the quality
+card; the items card appears only when the source resolves to more than one
+item, such as a playlist. The composer stays centered while the page is empty
+and glides back to the middle when the last card or download disappears.
 
 Enter in the link field runs the action the page currently offers: the explicit
 download while the options card is open, the quick download otherwise. The queued
 confirmation disappears five seconds after it appears.
 
-Downloads are rendered inside the add page, below the composer, with their own
-collapse control so a long history never pushes the composer out of view. There
-is no separate queue tab and no row selection: every row carries its own pause,
-resume and remove actions, and the scheduler pushes an aggregate with speed and
-remaining time. A finished row shows only its title, its state and a remove
-action that drops the row while the downloaded file stays.
+Downloads are rendered inside the add page, below the composer, under a single
+heading with a collapse control so a long history never pushes the composer out
+of view. There is no separate queue tab and no row selection: every row carries
+its own pause, resume and remove actions, and the scheduler pushes an aggregate
+with speed and remaining time. A finished row shows only its title, its state
+and a remove action that drops the row while the downloaded file stays.
 
 The back mouse button closes settings and does nothing anywhere else.
 
@@ -143,8 +143,9 @@ blocks: changing the theme never rewrites the cookie selection.
   toolchain that is missing, outdated or broken. **Check for updates** checks
   the application release channel and the toolchain channels in one pass; a
   found update is installed immediately.
-- **Download now** holds the defaults a quick download uses: a fixed height
-  instead of the best available one, and SponsorBlock removal of paid promotion.
+- **Download now** holds the defaults a quick download uses: a height cap
+  instead of the best available stream, and SponsorBlock removal of paid
+  promotion.
 
 ## Network
 
@@ -173,8 +174,9 @@ single download.
   browser protects its cookie database with app-bound encryption.
 - Removing the selected jar selects the newest remaining one. Removing the last
   jar keeps the switch on and downloads run without cookies; the list says that
-  no jar is selected. A selected jar that vanished from the vault also falls
-  back to a cookie-less request with a warning in the log.
+  no jar is selected. A selected jar that vanished is replaced by the newest
+  stored jar on the next start, and a start also repairs a stored height outside
+  the accepted range, so the page never shows a setting the core cannot apply.
 - `impersonate` selects a TLS fingerprint for sites that reject the default
   client.
 
@@ -201,7 +203,7 @@ paid promotion segments with SponsorBlock for the job being configured. The
 format list comes from the core, so a new format or a second engine needs no
 client change. A flat playlist entry carries no format metadata, so those items
 download the best available quality per item. The quick download path uses the
-defaults stored in settings, which can pin a height (falling back to the best
+defaults stored in settings, which can cap the height (falling back to the best
 stream the item offers) and remove paid promotion.
 
 ## Behavior

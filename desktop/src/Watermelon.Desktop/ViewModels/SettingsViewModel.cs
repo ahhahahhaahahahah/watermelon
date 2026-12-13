@@ -111,7 +111,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     private bool _isCheckingUpdates;
 
     [ObservableProperty]
-    private bool _quickFixedQuality;
+    private bool _quickHeightCap;
 
     [ObservableProperty]
     private SettingOption? _selectedQuickHeight;
@@ -185,7 +185,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
             Impersonate = network.Impersonate;
             ProxyPassword = string.Empty;
             ClearProxyPassword = false;
-            QuickFixedQuality = settings.QuickDownloadFixedQuality;
+            QuickHeightCap = settings.QuickDownloadHeightCap;
             QuickRemoveAds = settings.QuickDownloadRemoveAds;
             if (settings.QuickDownloadHeight > 0)
             {
@@ -354,13 +354,13 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         _ = PersistAsync(new SettingsPatch { Language = value.Value });
     }
 
-    partial void OnQuickFixedQualityChanged(bool value)
+    partial void OnQuickHeightCapChanged(bool value)
     {
         if (_applying)
         {
             return;
         }
-        _ = PersistAsync(new SettingsPatch { QuickDownloadFixedQuality = value });
+        _ = PersistAsync(new SettingsPatch { QuickDownloadHeightCap = value });
     }
 
     partial void OnQuickRemoveAdsChanged(bool value)

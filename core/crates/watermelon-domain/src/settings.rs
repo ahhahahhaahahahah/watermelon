@@ -101,9 +101,9 @@ impl Language {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct QuickDownloadSettings {
-    /// Download a fixed height instead of the best available one.
-    pub fixed_quality: bool,
-    /// Height used when `fixed_quality` is on.
+    /// Cap the height instead of taking the best available stream.
+    pub height_cap: bool,
+    /// Highest height a capped quick download may pick.
     pub height: u32,
     /// Remove sponsor segments with SponsorBlock.
     pub remove_ads: bool,
@@ -112,7 +112,7 @@ pub struct QuickDownloadSettings {
 impl Default for QuickDownloadSettings {
     fn default() -> Self {
         Self {
-            fixed_quality: false,
+            height_cap: false,
             height: 1080,
             remove_ads: false,
         }

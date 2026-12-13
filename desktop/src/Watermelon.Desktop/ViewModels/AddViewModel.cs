@@ -617,11 +617,18 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
         }
     }
 
-    /// <summary>Raises every property the composer layout depends on.</summary>
+    /// <summary>
+    /// Raises every property the composer layout depends on.
+    ///
+    /// The toggle label belongs to the layout: collapsing or expanding the list
+    /// must switch the button between "Show downloads" and "Hide downloads" in
+    /// the same pass that hides the rows.
+    /// </summary>
     private void NotifyLayout()
     {
         OnPropertyChanged(nameof(HasDownloads));
         OnPropertyChanged(nameof(ShowDownloadsToggle));
+        OnPropertyChanged(nameof(DownloadsToggleLabel));
         OnPropertyChanged(nameof(IsComposerCentered));
     }
 

@@ -1066,8 +1066,12 @@ impl ApiService {
     }
 
     async fn cookies_response(&self) -> Response {
-        let active = active_jar_id(&self.context).await;
+        let selected = active_jar_id(&self.context).await;
         let jars = self.context.network.list().await.unwrap_or_default();
+        // The badge follows the stored list: an id that no longer resolves is
+        // never reported as active, so the page cannot claim a jar the core is
+        // unable to materialize.
+        let active = selected.filter(|id| jars.iter().any(|jar| jar.id == *id));
         Self::ok(response::Kind::Cookies(CookieJarListDto {
             jars: jars
                 .iter()
@@ -1430,14 +1434,15 @@ fn output_root_dto(root: &OutputRoot) -> OutputRootDto {
 /// Download options for a quick download.
 ///
 /// A quick download has no options card, so the stored defaults decide the
-/// quality and whether paid promotion is removed. The list of accepted heights
+/// quality and whether paid promotion is removed. The height is a ceiling: the
+/// job takes the best stream at or below it and falls back to the best available
+/// one only when the source offers nothing lower. The list of accepted heights
 /// is published through the options catalog, which keeps the client free of a
 /// hardcoded preset table.
 fn quick_download_options(settings: &AppSettings) -> DownloadOptions {
     let mut options = DownloadOptions::default();
-    if settings.quick_download.fixed_quality {
+    if settings.quick_download.height_cap {
         options.quality = Quality::Height(settings.quick_download.height);
-        options.fixed_height = true;
     }
     if settings.quick_download.remove_ads {
         options.sponsorblock = SponsorBlockMode::Remove;

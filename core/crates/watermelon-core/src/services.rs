@@ -3,8 +3,8 @@
 use chrono::Utc;
 use tokio_util::sync::CancellationToken;
 use watermelon_domain::{
-    check_version, Capability, JobState, OutputRoot, OutputRootId, Profile, TaskState,
-    ToolchainRecord, VersionCompatibility,
+    check_version, AppSettings, Capability, CookieMode, JobState, OutputRoot, OutputRootId,
+    Profile, Quality, QuickDownloadSettings, TaskState, ToolchainRecord, VersionCompatibility,
 };
 use watermelon_ports::{CoreEvent, CoreWarning, LogEntry, LogLevel};
 use watermelon_toolchain::{normalize_package, InstallProgress, ProgressSink, ToolchainManifest};
@@ -23,12 +23,22 @@ const READY_MARKER_VERSION: &str = "2";
 ///
 /// The active output folder is the one stored in settings. The record list keeps
 /// every folder that ever received artifacts, so a library entry stays
-/// addressable after the user selects another folder.
+/// addressable after the user selects another folder. Stored references are
+/// repaired first: settings outlive the records they point at, and a start must
+/// never leave the page showing a cookie jar or a height the core cannot apply.
 pub async fn ensure_defaults(context: &CoreContext) -> Result<(), String> {
-    let settings = context
+    let mut settings = context
         .reload_settings()
         .await
         .map_err(|error| error.to_string())?;
+    if repair_settings(context, &mut settings).await? {
+        context
+            .settings
+            .save(&settings)
+            .await
+            .map_err(|error| error.to_string())?;
+        let _ = context.reload_settings().await;
+    }
 
     let profiles = context
         .profiles
@@ -83,6 +93,54 @@ pub async fn ensure_defaults(context: &CoreContext) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+/// Replaces stored references that no longer resolve.
+///
+/// A cookie jar can be deleted by another client, and a height can be stored by
+/// a build that accepted another range. A stale reference must not survive a
+/// start: a quick download would then either run without the cookies the switch
+/// promises or fail validation before it reaches the queue. The selection falls
+/// back to the newest stored jar, which is the same choice the network service
+/// makes for a patch; the height falls back to the default preset.
+async fn repair_settings(
+    context: &CoreContext,
+    settings: &mut AppSettings,
+) -> Result<bool, String> {
+    let mut repaired = false;
+    if settings.network.cookies.mode == CookieMode::Jar {
+        let jars = context.network.list().await?;
+        if let Some(selected) = settings.network.cookies.jar_id {
+            if !jars.iter().any(|jar| jar.id == selected) {
+                let replacement = jars.first().map(|jar| jar.id);
+                context.logger.log(
+                    LogEntry::new(LogLevel::Warn, "settings", "selected cookie jar is missing")
+                        .field("jar_id", selected.to_string())
+                        .field(
+                            "replacement",
+                            replacement.map(|id| id.to_string()).unwrap_or_default(),
+                        ),
+                );
+                settings.network.cookies.jar_id = replacement;
+                repaired = true;
+            }
+        }
+    }
+    if !(1..=Quality::MAX_HEIGHT).contains(&settings.quick_download.height) {
+        let default_height = QuickDownloadSettings::default().height;
+        context.logger.log(
+            LogEntry::new(
+                LogLevel::Warn,
+                "settings",
+                "quick download height is invalid",
+            )
+            .field("height", settings.quick_download.height.to_string())
+            .field("replacement", default_height.to_string()),
+        );
+        settings.quick_download.height = default_height;
+        repaired = true;
+    }
+    Ok(repaired)
 }
 
 /// Checks whether the engine version in a toolchain set is inside the range the

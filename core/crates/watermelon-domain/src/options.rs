@@ -184,14 +184,8 @@ impl Default for Aria2cOptions {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DownloadOptions {
+    /// Requested quality. A concrete height is a ceiling, never an exact match.
     pub quality: Quality,
-    /// True when a concrete height is an exact request instead of a ceiling.
-    ///
-    /// A quick download pins the height the user chose and falls back to the
-    /// best available stream when the item does not offer it. The explicit
-    /// configuration path keeps the ceiling semantics, because there a height
-    /// means "no higher than".
-    pub fixed_height: bool,
     pub format_id: Option<String>,
     pub container: Option<Container>,
     pub audio_format: AudioFormat,
@@ -213,7 +207,6 @@ impl Default for DownloadOptions {
     fn default() -> Self {
         Self {
             quality: Quality::Best,
-            fixed_height: false,
             format_id: None,
             container: None,
             audio_format: AudioFormat::Mp3,

@@ -174,7 +174,8 @@ message SettingsPatch {
   optional string language = 7;
   /// Quick download defaults. Each field is present only when it changed.
   optional uint32 quick_download_height = 9;
-  optional bool quick_download_fixed_quality = 10;
+  /// Caps the height of a quick download instead of taking the best stream.
+  optional bool quick_download_height_cap = 10;
   optional bool quick_download_remove_ads = 11;
   /// Proxy configuration. Present only when the proxy was edited.
   NetworkProxyPatch proxy = 12;
@@ -528,9 +529,9 @@ message SettingsDto {
   string theme = 8;
   string language = 9;
   NetworkSettingsDto network = 16;
-  /// Height a quick download is pinned to when the fixed quality is enabled.
+  /// Highest height a quick download may pick while the cap is enabled.
   uint32 quick_download_height = 18;
-  bool quick_download_fixed_quality = 19;
+  bool quick_download_height_cap = 19;
   bool quick_download_remove_ads = 20;
 }
 

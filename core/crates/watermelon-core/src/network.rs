@@ -285,22 +285,30 @@ impl NetworkService {
 
     /// Applies a cookie selection.
     ///
-    /// A jar id that no longer exists is dropped instead of failing the whole
-    /// patch: the switch stays on, the next download runs without cookies and
-    /// the list reports the empty selection.
+    /// A jar id that no longer exists falls back to the newest stored jar: the
+    /// switch expresses the user's intent to use cookies, so a deleted file must
+    /// not silently turn the next download into a cookie-less one. When no jar
+    /// is left the selection is cleared and the switch stays on, which is the
+    /// same state a user reaches by deleting the last jar.
     pub async fn apply_cookies(
         &self,
         mut cookies: CookieSettings,
     ) -> Result<CookieSettings, String> {
         if let Some(id) = cookies.jar_id {
-            if self
+            let selected = self
                 .cookies
                 .get(id)
                 .await
                 .map_err(|error| error.to_string())?
-                .is_none()
-            {
-                cookies.jar_id = None;
+                .is_some();
+            if !selected {
+                cookies.jar_id = self
+                    .cookies
+                    .list()
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .first()
+                    .map(|jar| jar.id);
             }
         }
         cookies.validate().map_err(|error| error.to_string())?;

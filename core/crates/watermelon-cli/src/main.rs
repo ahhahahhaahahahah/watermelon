@@ -109,10 +109,10 @@ enum Command {
         language: Option<String>,
         #[arg(long)]
         autostart: Option<bool>,
-        /// Pins quick downloads to a fixed height.
+        /// Caps the height of quick downloads.
         #[arg(long)]
-        quick_fixed: Option<bool>,
-        /// Height used when quick downloads are pinned.
+        quick_cap: Option<bool>,
+        /// Height cap applied while the cap is enabled.
         #[arg(long)]
         quick_height: Option<u32>,
         /// Removes paid promotion from quick downloads.
@@ -374,7 +374,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
             theme,
             language,
             autostart,
-            quick_fixed,
+            quick_cap,
             quick_height,
             quick_no_ads,
         } => {
@@ -382,7 +382,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
                 autostart,
                 theme,
                 language,
-                quick_download_fixed_quality: quick_fixed,
+                quick_download_height_cap: quick_cap,
                 quick_download_height: quick_height,
                 quick_download_remove_ads: quick_no_ads,
                 ..Default::default()
@@ -983,8 +983,8 @@ fn render(response: Response) -> Result<(), String> {
             println!("language             {}", settings.language);
             println!("autostart            {}", settings.autostart);
             println!(
-                "quick_fixed          {}",
-                settings.quick_download_fixed_quality
+                "quick_cap            {}",
+                settings.quick_download_height_cap
             );
             println!("quick_height         {}", settings.quick_download_height);
             println!(

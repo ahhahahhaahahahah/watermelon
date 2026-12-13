@@ -2066,7 +2066,7 @@ dependencies = [
 
 [[package]]
 name = "watermelon-application"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "chrono",
  "serde",
@@ -2079,7 +2079,7 @@ dependencies = [
 
 [[package]]
 name = "watermelon-cli"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "clap",
  "tokio",
@@ -2089,7 +2089,7 @@ dependencies = [
 
 [[package]]
 name = "watermelon-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2112,7 +2112,7 @@ dependencies = [
 
 [[package]]
 name = "watermelon-daemon"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "chrono",
  "clap",
@@ -2133,7 +2133,7 @@ dependencies = [
 
 [[package]]
 name = "watermelon-domain"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "chrono",
  "serde",
@@ -2145,7 +2145,7 @@ dependencies = [
 
 [[package]]
 name = "watermelon-engine-api"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2157,7 +2157,7 @@ dependencies = [
 
 [[package]]
 name = "watermelon-engine-fake"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2170,7 +2170,7 @@ dependencies = [
 
 [[package]]
 name = "watermelon-engine-ytdlp"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2184,7 +2184,7 @@ dependencies = [
 
 [[package]]
 name = "watermelon-infrastructure"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2207,7 +2207,7 @@ dependencies = [
 
 [[package]]
 name = "watermelon-ipc"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2221,7 +2221,7 @@ dependencies = [
 
 [[package]]
 name = "watermelon-platform"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "async-trait",
  "thiserror",
@@ -2234,7 +2234,7 @@ dependencies = [
 
 [[package]]
 name = "watermelon-ports"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2246,7 +2246,7 @@ dependencies = [
 
 [[package]]
 name = "watermelon-toolchain"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2608,7 +2608,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",

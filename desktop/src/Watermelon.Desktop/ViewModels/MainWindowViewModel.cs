@@ -11,10 +11,11 @@ namespace Watermelon.Desktop.ViewModels;
 /// Shell view model: page switching, connection banner, update overlay and
 /// event routing.
 ///
-/// The add page is the main screen; settings open over it from the header. The
-/// shell shows a banner only while something needs the user's attention: a lost
-/// connection or a warning pushed by the core. Events arrive on a background
-/// thread and are marshalled to the UI thread before any collection is touched.
+/// The add page is the main screen; settings open over it from a gear above the
+/// composer. The shell shows a banner only while something needs the user's
+/// attention: a lost connection or a warning pushed by the core. Events arrive
+/// on a background thread and are marshalled to the UI thread before any
+/// collection is touched.
 ///
 /// After an application update the core keeps a restart marker until the window
 /// confirms that cookies, settings and downloads are back from the database.
@@ -58,11 +59,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public AddViewModel Add { get; }
 
     public SettingsViewModel Settings { get; }
-
-    /// <summary>Tooltip of the header button: settings, or back to the add page.</summary>
-    public string SettingsToggleTip => IsSettingsOpen
-        ? Localizer.Instance["common.back"]
-        : Localizer.Instance["settings.title"];
 
     /// <summary>Raised when an installer replaces the application files.</summary>
     public event Action? ShutdownRequested;
@@ -203,6 +199,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                     Settings.Apply(settings);
                     _theme.Apply(settings.Theme);
                     _ = Settings.LoadOutputRootAsync();
+                    // The stored cookie selection may have been replaced by the
+                    // core, so the jar list follows the same snapshot instead of
+                    // a local guess.
+                    _ = Settings.LoadCookiesAsync();
                 }
             }
             if (value.KindCase == Event.KindOneofCase.UpdateChanged)
@@ -278,7 +278,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             Add.RefreshLocalization();
             Settings.RefreshLocalization();
-            OnPropertyChanged(nameof(SettingsToggleTip));
             if (_bannerCode.Length == 0)
             {
                 return;
@@ -313,12 +312,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         HasBanner = false;
     }
 
-    /// <summary>Opens the settings page over the add page, or returns to it.</summary>
+    /// <summary>Opens the settings page over the add page.</summary>
     [RelayCommand]
-    private void ToggleSettings()
+    private void OpenSettings()
     {
-        IsSettingsOpen = !IsSettingsOpen;
-        OnPropertyChanged(nameof(SettingsToggleTip));
+        IsSettingsOpen = true;
     }
 
     /// <summary>Returns to the add page when settings are open.</summary>
@@ -329,7 +327,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             return;
         }
         IsSettingsOpen = false;
-        OnPropertyChanged(nameof(SettingsToggleTip));
     }
 
     [RelayCommand]

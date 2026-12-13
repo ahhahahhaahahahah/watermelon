@@ -93,7 +93,7 @@ public sealed class Localizer : INotifyPropertyChanged
         ["settings.update_tools_missing"] = ("Tools are not installed", "Инструменты не установлены"),
         ["settings.update_tools_error"] = ("Tools update failed: {0}", "Ошибка обновления инструментов: {0}"),
         ["settings.quick"] = ("Download now", "Скачать сразу"),
-        ["settings.quick_fixed"] = ("Always download at", "Всегда скачивать в качестве"),
+        ["settings.quick_cap"] = ("Always download at most", "Всегда скачивать не выше"),
         ["settings.quick_remove_ads"] = ("Always remove ads (SponsorBlock)", "Всегда вырезать рекламу (SponsorBlock)"),
         ["status.reconnecting"] = ("The core is not reachable; reconnecting...", "Нет связи с ядром; переподключение..."),
         ["queue.state.draft"] = ("Draft", "Черновик"),

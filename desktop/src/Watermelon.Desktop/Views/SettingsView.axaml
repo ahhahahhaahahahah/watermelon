@@ -9,8 +9,9 @@
   <ScrollViewer>
     <StackPanel Margin="24,20" Spacing="16" MaxWidth="860" HorizontalAlignment="Stretch">
 
-      <!-- The way back sits on the left, mirroring the gear that opens this
-           page. The window header is the only navigation the shell has. -->
+      <!-- The way back sits on the left. The shell has no header of its own, so
+           this arrow is the only visible control that leaves the page; the back
+           mouse button does the same from anywhere in the window. -->
       <Button Classes="icon" HorizontalAlignment="Left" Click="OnBack"
               ToolTip.Tip="{loc:Loc common.back}">
         <Path Width="18" Height="18" Stretch="Uniform"
@@ -181,12 +182,12 @@
           <StackPanel Spacing="10">
             <TextBlock Text="{loc:Loc settings.quick}" FontWeight="SemiBold" />
             <StackPanel Orientation="Horizontal" Spacing="10">
-              <CheckBox Content="{loc:Loc settings.quick_fixed}"
-                        IsChecked="{Binding QuickFixedQuality}" />
+              <CheckBox Content="{loc:Loc settings.quick_cap}"
+                        IsChecked="{Binding QuickHeightCap}" />
               <ComboBox Width="110"
                         ItemsSource="{Binding QuickHeights}"
                         SelectedItem="{Binding SelectedQuickHeight}"
-                        IsEnabled="{Binding QuickFixedQuality}">
+                        IsEnabled="{Binding QuickHeightCap}">
                 <ComboBox.ItemTemplate>
                   <DataTemplate x:DataType="vm:SettingOption">
                     <TextBlock Text="{Binding Label}" />
