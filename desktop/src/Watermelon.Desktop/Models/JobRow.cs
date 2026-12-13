@@ -17,6 +17,8 @@ public sealed partial class JobRow : ObservableObject
     private ulong _speedBytesPerSecond;
     private ulong _etaSeconds;
     private bool _hasEta;
+    private string _errorCode = string.Empty;
+    private string _errorDetail = string.Empty;
 
     [ObservableProperty]
     private string _title = string.Empty;
@@ -90,7 +92,11 @@ public sealed partial class JobRow : ObservableObject
     {
         Title = string.IsNullOrWhiteSpace(dto.Title) ? dto.Source : dto.Title;
         State = dto.State;
-        ErrorMessage = dto.Error?.Message ?? string.Empty;
+        _errorCode = dto.Error?.Code ?? string.Empty;
+        _errorDetail = dto.Error?.Message ?? string.Empty;
+        ErrorMessage = _errorCode.Length == 0
+            ? string.Empty
+            : Services.ErrorMessage.ForCode(_errorCode, _errorDetail);
         ApplyProgress(dto.Progress);
         NotifyComputed();
     }
@@ -151,6 +157,10 @@ public sealed partial class JobRow : ObservableObject
     public void RefreshLocalization()
     {
         LiveDetail = BuildLiveDetail();
+        if (_errorCode.Length > 0)
+        {
+            ErrorMessage = Services.ErrorMessage.ForCode(_errorCode, _errorDetail);
+        }
         OnPropertyChanged(nameof(StateLabel));
         OnPropertyChanged(nameof(RemoveTip));
     }

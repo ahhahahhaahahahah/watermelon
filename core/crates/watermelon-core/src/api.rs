@@ -459,10 +459,10 @@ impl RequestHandler for ApiService {
             request::Kind::ShellOpen(payload) => self.shell_open(payload).await,
             request::Kind::OutputRootGet(_) => self.output_root_get().await,
             request::Kind::OutputRootSet(payload) => self.output_root_set(payload.path).await,
-            request::Kind::LogsOpen(_) => self.logs_open().await,
             request::Kind::QuickDownload(payload) => self.quick_download(payload).await,
             request::Kind::UpdateStatus(_) => self.update_status().await,
             request::Kind::UpdatesRun(_) => self.updates_run().await,
+            request::Kind::UpdateReady(_) => self.update_ready().await,
         }
     }
 }
@@ -603,6 +603,12 @@ impl ApiService {
             active_tasks: active,
             pending_tasks: pending,
             toolchain_ready,
+            logs_dir: self
+                .context
+                .data_dir
+                .join("logs")
+                .to_string_lossy()
+                .to_string(),
         }))
     }
 
@@ -851,17 +857,38 @@ impl ApiService {
         if let Err(error) = mapping::apply_settings_patch(&mut settings, &patch) {
             return Self::error(error.code(), error.to_string());
         }
-        let password = if payload.clear_proxy_password {
-            ProxyPasswordUpdate::Clear
-        } else if payload.proxy_password.is_empty() {
-            ProxyPasswordUpdate::Unchanged
-        } else {
-            ProxyPasswordUpdate::Set(payload.proxy_password)
-        };
-        settings.network = match self.context.network.apply(settings.network, password).await {
-            Ok(network) => network,
-            Err(error) => return Self::error("settings.network", error),
-        };
+        if patch.proxy.is_some() {
+            let password = if payload.clear_proxy_password {
+                ProxyPasswordUpdate::Clear
+            } else if payload.proxy_password.is_empty() {
+                ProxyPasswordUpdate::Unchanged
+            } else {
+                ProxyPasswordUpdate::Set(payload.proxy_password)
+            };
+            settings.network.proxy = match self
+                .context
+                .network
+                .apply_proxy(settings.network.proxy.clone(), password)
+                .await
+            {
+                Ok(proxy) => proxy,
+                Err(error) => return Self::error("settings.proxy", error),
+            };
+        }
+        if patch.cookies.is_some() {
+            settings.network.cookies = match self
+                .context
+                .network
+                .apply_cookies(settings.network.cookies.clone())
+                .await
+            {
+                Ok(cookies) => cookies,
+                Err(error) => return Self::error("settings.cookies", error),
+            };
+        }
+        if let Err(error) = settings.validate() {
+            return Self::error(error.code(), error.to_string());
+        }
         if let Err(error) = self.context.settings.save(&settings).await {
             return Self::error("store.error", error.to_string());
         }
@@ -1255,14 +1282,6 @@ impl ApiService {
         Self::ok(response::Kind::OutputRoot(output_root_dto(&root)))
     }
 
-    async fn logs_open(&self) -> Response {
-        let path = self.context.data_dir.join("logs");
-        match self.context.shell.open(&path) {
-            Ok(()) => Self::empty(),
-            Err(error) => Self::error("logs.open_failed", error),
-        }
-    }
-
     async fn update_status(&self) -> Response {
         let status = self.updates.status().await;
         Self::ok(response::Kind::UpdateStatus(mapping::update_status_to_dto(
@@ -1272,6 +1291,14 @@ impl ApiService {
 
     async fn updates_run(&self) -> Response {
         let status = self.updates.run().await;
+        Self::ok(response::Kind::UpdateStatus(mapping::update_status_to_dto(
+            &status,
+        )))
+    }
+
+    /// Removes the restart marker after the new build loaded its data.
+    async fn update_ready(&self) -> Response {
+        let status = self.updates.mark_ready().await;
         Self::ok(response::Kind::UpdateStatus(mapping::update_status_to_dto(
             &status,
         )))

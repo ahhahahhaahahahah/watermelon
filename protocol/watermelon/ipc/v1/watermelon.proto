@@ -87,14 +87,15 @@ message Request {
     QuickDownloadRequest quick_download = 48;
     OutputRootGetRequest output_root_get = 49;
     OutputRootSetRequest output_root_set = 50;
-    LogsOpenRequest logs_open = 51;
     UpdateStatusRequest update_status = 52;
     UpdatesRunRequest updates_run = 53;
+    UpdateReadyRequest update_ready = 54;
   }
-  // Removed: output root list/add and update check/install. A single active
-  // output root is read and written through output_root_get/set, and updates
-  // are started by updates_run without a version argument.
-  reserved 38, 39, 40, 41;
+  // Removed: output root list/add, update check/install and the log folder
+  // request. A single active output root is read and written through
+  // output_root_get/set, updates are started by updates_run without a version
+  // argument, and the desktop opens the reported log folder itself.
+  reserved 38, 39, 40, 41, 51;
 }
 
 message SystemSnapshotRequest {}
@@ -167,16 +168,39 @@ message LibraryIdRequest {
 message SettingsGetRequest {}
 
 message SettingsPatch {
-  reserved 1, 2, 3, 4;
+  reserved 1, 2, 3, 4, 8;
   optional bool autostart = 5;
   optional string theme = 6;
   optional string language = 7;
-  /// Full network configuration. Present when any network field changed.
-  NetworkSettingsDto network = 8;
   /// Quick download defaults. Each field is present only when it changed.
   optional uint32 quick_download_height = 9;
   optional bool quick_download_fixed_quality = 10;
   optional bool quick_download_remove_ads = 11;
+  /// Proxy configuration. Present only when the proxy was edited.
+  NetworkProxyPatch proxy = 12;
+  /// Cookie selection. Present only when the selection was edited.
+  CookieSelectionPatch cookies = 13;
+  /// Browser impersonation target. An empty value clears it.
+  optional string impersonate = 14;
+}
+
+/// Proxy fields a settings patch can change.
+///
+/// A patch carries only the block the user edited. A theme change therefore
+/// never resends the cookie selection, and two clients cannot overwrite each
+/// other's unrelated network settings.
+message NetworkProxyPatch {
+  bool enabled = 1;
+  string scheme = 2;
+  string host = 3;
+  uint32 port = 4;
+  string username = 5;
+  repeated string bypass = 6;
+}
+
+message CookieSelectionPatch {
+  bool enabled = 1;
+  string jar_id = 2;
 }
 
 message SettingsPatchRequest {
@@ -235,11 +259,16 @@ message OutputRootSetRequest {
   string path = 1;
 }
 
-message LogsOpenRequest {}
-
 message UpdateStatusRequest {}
 
 message UpdatesRunRequest {}
+
+/// Confirms that the new build loaded its data after an update.
+///
+/// The core keeps the restart marker until this request arrives, so the
+/// application can cover the window until cookies, settings and downloads are
+/// back from the database.
+message UpdateReadyRequest {}
 
 message QuickDownloadRequest {
   /// Client supplied identifier that makes a repeated request idempotent.
@@ -288,6 +317,7 @@ message UpdateApplicationDto {
   uint64 downloaded_bytes = 5;
   uint64 total_bytes = 6;
   bool has_progress = 7;
+  /// Stable code describing why the application update failed.
   string error = 8;
 }
 
@@ -304,6 +334,11 @@ message UpdateStatusDto {
   UpdateApplicationDto application = 2;
   UpdateToolchainDto toolchain = 3;
   string error = 4;
+  /// True after an installer replaced the files and the new build has not
+  /// confirmed that its data is loaded yet.
+  bool restart_pending = 5;
+  /// Stable code describing why the previous update did not finish.
+  string restart_error = 6;
 }
 
 message EmptyResponse {}
@@ -329,6 +364,8 @@ message SystemInfoDto {
   uint32 active_tasks = 7;
   uint32 pending_tasks = 8;
   bool toolchain_ready = 9;
+  /// Folder that contains the JSONL log files.
+  string logs_dir = 10;
 }
 
 message SnapshotDto {

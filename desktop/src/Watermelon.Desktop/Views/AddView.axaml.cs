@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Watermelon.Desktop.ViewModels;
 
 namespace Watermelon.Desktop.Views;
@@ -12,6 +13,9 @@ namespace Watermelon.Desktop.Views;
 /// returns to the middle as soon as the last card or download disappears. The
 /// view model only reports whether the composer is alone; pixels and the
 /// transition stay in the presentation layer.
+///
+/// The view also owns the Enter key: the view model decides which action the
+/// key means, because that decision depends on whether the options card is open.
 /// </summary>
 public partial class AddView : UserControl
 {
@@ -63,5 +67,24 @@ public partial class AddView : UserControl
             count++;
         }
         return height + ContentPanel.Spacing * Math.Max(0, count - 1);
+    }
+
+    /// <summary>
+    /// Sends Enter to the action the composer currently offers.
+    ///
+    /// The event is always marked handled, so a focused button cannot also
+    /// receive the key and start a second request.
+    /// </summary>
+    private void OnUrlKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || DataContext is not AddViewModel viewModel)
+        {
+            return;
+        }
+        if (viewModel.SubmitCommand.CanExecute(null))
+        {
+            viewModel.SubmitCommand.Execute(null);
+        }
+        e.Handled = true;
     }
 }

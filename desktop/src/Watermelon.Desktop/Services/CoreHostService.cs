@@ -157,6 +157,23 @@ public sealed class CoreHostService : IAsyncDisposable
         return Client.CallAsync(request, cancellationToken);
     }
 
+    /// <summary>
+    /// Confirms that the window loaded its data after an application update.
+    ///
+    /// The core keeps the restart marker until this request, so the overlay
+    /// stays until cookies, settings and downloads are back from the database.
+    /// A failure is not fatal: the caller reports it and the marker is cleared
+    /// on the next successful start.
+    /// </summary>
+    public async Task<UpdateStatusDto?> ReadyAsync(CancellationToken cancellationToken)
+    {
+        var response = Responses.EnsureSuccess(
+            await Client.CallAsync(Requests.UpdateReady(), cancellationToken).ConfigureAwait(false));
+        return response.KindCase == Response.KindOneofCase.UpdateStatus
+            ? response.UpdateStatus
+            : null;
+    }
+
     private CoreConnection Client => _client
         ?? throw new InvalidOperationException("core is not connected");
 

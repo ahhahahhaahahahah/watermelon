@@ -67,6 +67,7 @@ $publishArguments = @(
     '-p:PublishSingleFile=true',
     '-p:IncludeNativeLibrariesForSelfExtract=true',
     '-p:DebugType=none',
+    "-p:Version=$Version",
     '-o', $publish
 )
 $exit = Invoke-Native -FilePath 'dotnet' -Arguments $publishArguments

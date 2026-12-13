@@ -10,14 +10,14 @@ use watermelon_domain::{ProxyEndpoint, Quality};
 use watermelon_ipc::client::IpcClient;
 use watermelon_ipc::pipe::pipe_name;
 use watermelon_ipc::proto::{
-    event, probe_event_dto, probe_run_request, request, CookieJarIdRequest, CookiesCollectRequest,
-    CookiesImportRequest, DiagnosticsExportRequest, DownloadOptionsDto, EmptyResponse,
-    JobIdRequest, JobListRequest, LibraryRecentRequest, LogsTailRequest, NetworkProxyDto,
-    NetworkTestRequest, OutputRootGetRequest, OutputRootSetRequest, ProbeRunRequest,
-    QuickDownloadRequest, Request, Response, SearchSourceDto, SettingsGetRequest,
-    SettingsPatchRequest, SystemInfoRequest, SystemSnapshotRequest, TaskListRequest,
-    ToolsActivateRequest, ToolsCheckRequest, ToolsInstallRequest, ToolsListRequest,
-    UpdateStatusRequest, UpdatesRunRequest,
+    event, probe_event_dto, probe_run_request, request, response, CookieJarIdRequest,
+    CookieSelectionPatch, CookiesCollectRequest, CookiesImportRequest, DiagnosticsExportRequest,
+    DownloadOptionsDto, EmptyResponse, JobIdRequest, JobListRequest, LibraryRecentRequest,
+    LogsTailRequest, NetworkProxyDto, NetworkProxyPatch, NetworkTestRequest, OutputRootGetRequest,
+    OutputRootSetRequest, ProbeRunRequest, QuickDownloadRequest, Request, Response,
+    SearchSourceDto, SettingsGetRequest, SettingsPatchRequest, SystemInfoRequest,
+    SystemSnapshotRequest, TaskListRequest, ToolsActivateRequest, ToolsCheckRequest,
+    ToolsInstallRequest, ToolsListRequest, UpdateStatusRequest, UpdatesRunRequest,
 };
 
 #[derive(Parser, Debug)]
@@ -532,60 +532,91 @@ async fn run(arguments: Arguments) -> Result<(), String> {
             password,
             clear_password,
         } => {
-            let response = call(
-                &client,
-                Request {
-                    kind: Some(request::Kind::SettingsGet(SettingsGetRequest {})),
-                },
-            )
-            .await?;
-            let settings = match response.kind {
-                Some(watermelon_ipc::proto::response::Kind::Settings(settings)) => settings,
-                Some(watermelon_ipc::proto::response::Kind::Error(error)) => {
-                    return Err(format!("{}: {}", error.code, error.message));
-                }
-                _ => return Err("unexpected settings response".to_string()),
-            };
-            let mut network = settings.network.unwrap_or_default();
-            let mut proxy_dto = network.proxy.unwrap_or_default();
+            let mut proxy_patch: Option<NetworkProxyPatch> = None;
             let mut password_value = password;
             if disable {
-                proxy_dto.mode = "disabled".to_string();
-            } else if !proxy.trim().is_empty() {
-                let Some((endpoint, embedded)) = ProxyEndpoint::from_url(&proxy) else {
-                    return Err("invalid proxy url".to_string());
+                proxy_patch = Some(NetworkProxyPatch {
+                    enabled: false,
+                    ..NetworkProxyPatch::default()
+                });
+            } else if !proxy.trim().is_empty() || !bypass.trim().is_empty() {
+                // A bypass-only edit keeps the stored address, so the patch is
+                // built from the current endpoint and then overridden by the
+                // fields the command supplies.
+                let response = call(
+                    &client,
+                    Request {
+                        kind: Some(request::Kind::SettingsGet(SettingsGetRequest {})),
+                    },
+                )
+                .await?;
+                let stored = match response.kind {
+                    Some(response::Kind::Settings(settings)) => settings
+                        .network
+                        .unwrap_or_default()
+                        .proxy
+                        .unwrap_or_default(),
+                    Some(response::Kind::Error(error)) => {
+                        return Err(format!("{}: {}", error.code, error.message));
+                    }
+                    _ => return Err("unexpected settings response".to_string()),
                 };
-                proxy_dto.mode = "manual".to_string();
-                proxy_dto.scheme = endpoint.scheme.as_str().to_string();
-                proxy_dto.host = endpoint.host;
-                proxy_dto.port = endpoint.port as u32;
-                proxy_dto.username = endpoint.username.unwrap_or_default();
-                proxy_dto.has_password = endpoint.has_password;
-                if password_value.is_empty() {
-                    password_value = embedded.unwrap_or_default();
-                }
-            }
-            if !bypass.trim().is_empty() {
-                proxy_dto.bypass.clear();
-                for entry in bypass.split([',', ';']) {
-                    let trimmed = entry.trim();
-                    if !trimmed.is_empty() {
-                        proxy_dto.bypass.push(trimmed.to_string());
+                let mut patch = NetworkProxyPatch {
+                    enabled: true,
+                    scheme: if stored.scheme.is_empty() {
+                        "http".to_string()
+                    } else {
+                        stored.scheme
+                    },
+                    host: stored.host,
+                    port: stored.port,
+                    username: stored.username,
+                    bypass: stored.bypass,
+                };
+                if !proxy.trim().is_empty() {
+                    let Some((endpoint, embedded)) = ProxyEndpoint::from_url(&proxy) else {
+                        return Err("invalid proxy url".to_string());
+                    };
+                    patch.scheme = endpoint.scheme.as_str().to_string();
+                    patch.host = endpoint.host;
+                    patch.port = endpoint.port as u32;
+                    patch.username = endpoint.username.unwrap_or_default();
+                    if password_value.is_empty() {
+                        password_value = embedded.unwrap_or_default();
                     }
                 }
+                if !bypass.trim().is_empty() {
+                    patch.bypass.clear();
+                    for entry in bypass.split([',', ';']) {
+                        let trimmed = entry.trim();
+                        if !trimmed.is_empty() {
+                            patch.bypass.push(trimmed.to_string());
+                        }
+                    }
+                }
+                proxy_patch = Some(patch);
             }
-            network.proxy = Some(proxy_dto);
-            if disable_cookies {
-                network.cookie_mode = "disabled".to_string();
+            let cookies = if disable_cookies {
+                Some(CookieSelectionPatch {
+                    enabled: false,
+                    jar_id: String::new(),
+                })
             } else if !cookie_jar.is_empty() {
-                network.cookie_mode = "jar".to_string();
-                network.cookie_jar_id = cookie_jar;
-            }
-            if !impersonate.is_empty() {
-                network.impersonate = impersonate;
-            }
+                Some(CookieSelectionPatch {
+                    enabled: true,
+                    jar_id: cookie_jar,
+                })
+            } else {
+                None
+            };
             let patch = watermelon_ipc::proto::SettingsPatch {
-                network: Some(network),
+                proxy: proxy_patch,
+                cookies,
+                impersonate: if impersonate.is_empty() {
+                    None
+                } else {
+                    Some(impersonate)
+                },
                 ..Default::default()
             };
             render(
@@ -785,6 +816,12 @@ fn describe_update(status: &watermelon_ipc::proto::UpdateStatusDto) -> String {
     if !status.error.is_empty() {
         line.push_str(&format!(" error {}", status.error));
     }
+    if status.restart_pending {
+        line.push_str(" restart pending");
+    }
+    if !status.restart_error.is_empty() {
+        line.push_str(&format!(" restart error {}", status.restart_error));
+    }
     line
 }
 
@@ -847,6 +884,7 @@ fn render(response: Response) -> Result<(), String> {
             println!("protocol  {}", info.protocol_version);
             println!("os        {}", info.os);
             println!("data      {}", info.data_dir);
+            println!("logs      {}", info.logs_dir);
             println!("database  {} bytes", info.database_size_bytes);
             println!("free disk {} bytes", info.free_disk_bytes);
             println!("active    {}", info.active_tasks);
@@ -1033,6 +1071,12 @@ fn render(response: Response) -> Result<(), String> {
             }
             if !status.error.is_empty() {
                 println!("error     {}", status.error);
+            }
+            if status.restart_pending {
+                println!("restart   pending");
+            }
+            if !status.restart_error.is_empty() {
+                println!("restart err {}", status.restart_error);
             }
             Ok(())
         }

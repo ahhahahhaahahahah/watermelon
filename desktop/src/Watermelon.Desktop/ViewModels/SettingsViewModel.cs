@@ -16,12 +16,17 @@ namespace Watermelon.Desktop.ViewModels;
 /// Every control applies its value immediately. The page sends a settings patch
 /// carrying only the fields the user changed, so two clients cannot overwrite
 /// each other's unrelated settings and internal values never travel through the
-/// UI. Validation stays in the core: a rejected patch is shown and the page
-/// reloads the stored state, so a control never keeps a value the core refused.
+/// UI. Theme, language, proxy, cookies and quick download defaults are separate
+/// blocks: changing one never rewrites another. Validation stays in the core: a
+/// rejected patch is shown and the page reloads the stored state, so a control
+/// never keeps a value the core refused.
 ///
 /// Proxy and cookies are switches over the same stored configuration. Turning a
 /// switch off keeps the endpoint and the selected jar, so enabling it again
-/// restores the previous configuration.
+/// restores the previous configuration. The switch expresses intent, not a
+/// guarantee that the route or the jar exists: a download falls back to a direct
+/// connection when the proxy is not configured and to no cookies when no jar is
+/// selected.
 /// </summary>
 public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
 {
@@ -32,6 +37,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     private readonly SemaphoreSlim _persist = new(1, 1);
     private int _writeVersion;
     private bool _applying;
+    private bool _networkLoaded;
     private bool _disposed;
     private UpdateStatusDto? _lastUpdate;
 
@@ -117,6 +123,9 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     private string _installedVersion = string.Empty;
 
     [ObservableProperty]
+    private string _logsPath = string.Empty;
+
+    [ObservableProperty]
     private string _error = string.Empty;
 
     public SettingsViewModel(CoreHostService host, ThemeService theme)
@@ -182,6 +191,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
             {
                 SelectQuickHeight(settings.QuickDownloadHeight);
             }
+            _networkLoaded = true;
         }
         finally
         {
@@ -237,6 +247,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     public void ApplySystemInfo(SystemInfoDto info)
     {
         InstalledVersion = info.CoreVersion;
+        LogsPath = info.LogsDir;
         RenderUpdate();
     }
 
@@ -253,7 +264,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         }
         catch (Exception error)
         {
-            Error = error.Message;
+            SetError(error);
         }
     }
 
@@ -372,21 +383,21 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         _ = PersistAsync(new SettingsPatch { QuickDownloadHeight = height });
     }
 
-    partial void OnProxyEnabledChanged(bool value) => PersistNetwork();
+    partial void OnProxyEnabledChanged(bool value) => _ = PersistProxyAsync();
 
-    partial void OnCookiesEnabledChanged(bool value) => PersistNetwork();
+    partial void OnCookiesEnabledChanged(bool value) => _ = PersistCookiesAsync();
 
-    partial void OnProxySchemeChanged(string value) => PersistNetwork();
+    partial void OnProxySchemeChanged(string value) => _ = PersistProxyAsync();
 
-    partial void OnProxyHostChanged(string value) => PersistNetwork();
+    partial void OnProxyHostChanged(string value) => _ = PersistProxyAsync();
 
-    partial void OnProxyPortChanged(uint value) => PersistNetwork();
+    partial void OnProxyPortChanged(uint value) => _ = PersistProxyAsync();
 
-    partial void OnProxyUsernameChanged(string value) => PersistNetwork();
+    partial void OnProxyUsernameChanged(string value) => _ = PersistProxyAsync();
 
-    partial void OnProxyBypassChanged(string value) => PersistNetwork();
+    partial void OnProxyBypassChanged(string value) => _ = PersistProxyAsync();
 
-    partial void OnImpersonateChanged(string value) => PersistNetwork();
+    partial void OnImpersonateChanged(string value) => _ = PersistImpersonateAsync();
 
     partial void OnProxyPasswordChanged(string value)
     {
@@ -394,7 +405,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         {
             return;
         }
-        _ = PersistAsync(new SettingsPatch { Network = BuildNetwork() }, value);
+        _ = PersistProxyAsync(value);
     }
 
     partial void OnClearProxyPasswordChanged(bool value)
@@ -403,16 +414,46 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         {
             return;
         }
-        _ = PersistAsync(new SettingsPatch { Network = BuildNetwork() }, clearPassword: true);
+        _ = PersistProxyAsync(clearPassword: true);
     }
 
-    private void PersistNetwork(string password = "", bool clearPassword = false)
+    /// <summary>
+    /// Sends only the proxy block.
+    ///
+    /// The page never assembles a full network snapshot: a patch that carried
+    /// every field would rewrite the cookie selection whenever the theme, the
+    /// language or a quick download default changed.
+    /// </summary>
+    private Task PersistProxyAsync(string password = "", bool clearPassword = false)
     {
-        if (_applying)
+        if (_applying || !_networkLoaded)
         {
-            return;
+            return Task.CompletedTask;
         }
-        _ = PersistAsync(new SettingsPatch { Network = BuildNetwork() }, password, clearPassword);
+        return PersistAsync(
+            new SettingsPatch { Proxy = BuildProxyPatch() },
+            password,
+            clearPassword);
+    }
+
+    /// <summary>Sends only the cookie selection.</summary>
+    private Task PersistCookiesAsync()
+    {
+        if (_applying || !_networkLoaded)
+        {
+            return Task.CompletedTask;
+        }
+        return PersistAsync(new SettingsPatch { Cookies = BuildCookiePatch() });
+    }
+
+    /// <summary>Sends only the browser impersonation target.</summary>
+    private Task PersistImpersonateAsync()
+    {
+        if (_applying || !_networkLoaded)
+        {
+            return Task.CompletedTask;
+        }
+        return PersistAsync(new SettingsPatch { Impersonate = Impersonate.Trim() });
     }
 
     private async Task PersistAutostartAsync(bool value)
@@ -461,7 +502,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         }
         catch (Exception error)
         {
-            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => Error = error.Message);
+            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => SetError(error));
             await ReloadAsync();
             return false;
         }
@@ -496,20 +537,38 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         }
         catch (Exception error)
         {
-            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => Error = error.Message);
+            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => SetError(error));
         }
     }
 
-    private NetworkSettingsDto BuildNetwork()
+    /// <summary>Re-reads the stored settings after an operation changed them.</summary>
+    private async Task RefreshSettingsAsync()
     {
-        var proxy = new NetworkProxyDto
+        try
         {
-            Mode = ProxyEnabled ? "manual" : "disabled",
+            var response = Responses.EnsureSuccess(
+                await _host.CallAsync(Requests.Settings(), CancellationToken.None));
+            if (response.KindCase == Response.KindOneofCase.Settings)
+            {
+                await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(
+                    () => Apply(response.Settings));
+            }
+        }
+        catch (Exception error)
+        {
+            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => SetError(error));
+        }
+    }
+
+    private NetworkProxyPatch BuildProxyPatch()
+    {
+        var patch = new NetworkProxyPatch
+        {
+            Enabled = ProxyEnabled,
             Scheme = ProxyScheme,
             Host = ProxyHost.Trim(),
             Port = ProxyPort,
             Username = ProxyUsername.Trim(),
-            HasPassword = ProxyHasPassword,
         };
         foreach (var entry in ProxyBypass.Split(
                      BypassSeparators,
@@ -518,17 +577,17 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
             var trimmed = entry.Trim();
             if (trimmed.Length > 0)
             {
-                proxy.Bypass.Add(trimmed);
+                patch.Bypass.Add(trimmed);
             }
         }
-        return new NetworkSettingsDto
-        {
-            Proxy = proxy,
-            CookieMode = CookiesEnabled ? "jar" : "disabled",
-            CookieJarId = ActiveCookieJar,
-            Impersonate = Impersonate.Trim(),
-        };
+        return patch;
     }
+
+    private CookieSelectionPatch BuildCookiePatch() => new()
+    {
+        Enabled = CookiesEnabled,
+        JarId = ActiveCookieJar,
+    };
 
     [RelayCommand]
     private async Task TestProxyAsync()
@@ -555,13 +614,32 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
                 var test = response.NetworkTest;
                 ProxyStatus = test.Ok
                     ? Localizer.Instance.Format("settings.proxy_ok", test.LatencyMs)
-                    : $"{Localizer.Instance["settings.proxy_failed"]}: {test.Error}";
+                    : DescribeProxyFailure(test.Error);
             }
         }
         catch (Exception error)
         {
-            ProxyStatus = error.Message;
+            ProxyStatus = ErrorMessage.Describe(error);
         }
+    }
+
+    /// <summary>
+    /// Turns a failed proxy test into an actionable sentence.
+    ///
+    /// The transport reports a status or a connection error; the user needs to
+    /// know whether the credentials or the address is wrong.
+    /// </summary>
+    private static string DescribeProxyFailure(string error)
+    {
+        var message = error.ToLowerInvariant();
+        if (message.Contains("407")
+            || message.Contains("authentication")
+            || message.Contains("authorization")
+            || message.Contains("proxy requires"))
+        {
+            return Localizer.Instance["error.proxy.auth"];
+        }
+        return Localizer.Instance["error.proxy.unreachable"];
     }
 
     [RelayCommand]
@@ -576,7 +654,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         }
         catch (Exception error)
         {
-            CookieStatus = error.Message;
+            CookieStatus = ErrorMessage.Describe(error);
         }
     }
 
@@ -593,10 +671,11 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
                     );
             ApplyCookies(response);
             SetCookiesEnabled(true);
+            await RefreshSettingsAsync();
         }
         catch (Exception error)
         {
-            CookieStatus = error.Message;
+            CookieStatus = ErrorMessage.Describe(error);
         }
     }
 
@@ -618,10 +697,11 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
             ApplyCookies(response);
             SetCookiesEnabled(true);
             NewCookiePath = string.Empty;
+            await RefreshSettingsAsync();
         }
         catch (Exception error)
         {
-            CookieStatus = error.Message;
+            CookieStatus = ErrorMessage.Describe(error);
         }
     }
 
@@ -638,7 +718,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
             row.IsActive = row.Id == jar.Id;
         }
         SetCookiesEnabled(true);
-        await PersistAsync(new SettingsPatch { Network = BuildNetwork() });
+        await PersistCookiesAsync();
     }
 
     [RelayCommand]
@@ -654,10 +734,11 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
             ApplyCookies(Responses.EnsureSuccess(
                 await _host.CallAsync(Requests.DeleteCookieJar(jar.Id), CancellationToken.None)
                     ));
+            await RefreshSettingsAsync();
         }
         catch (Exception error)
         {
-            CookieStatus = error.Message;
+            CookieStatus = ErrorMessage.Describe(error);
         }
     }
 
@@ -679,7 +760,8 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     /// Reconciles cookie rows by id.
     ///
     /// Rows are updated in place instead of being rebuilt, so the button under
-    /// the pointer keeps its visual tree and its press transition.
+    /// the pointer keeps its visual tree and its press transition. The active
+    /// row always comes from the core, never from a local guess.
     /// </summary>
     private void ApplyCookies(Response response)
     {
@@ -712,7 +794,9 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         ActiveCookieJar = list.ActiveJarId;
         CookieStatus = CookieJars.Count == 0
             ? Localizer.Instance["settings.cookies_empty"]
-            : string.Empty;
+            : string.IsNullOrEmpty(ActiveCookieJar)
+                ? Localizer.Instance["settings.cookies_none_active"]
+                : string.Empty;
     }
 
     [RelayCommand]
@@ -726,7 +810,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         }
         catch (Exception error)
         {
-            Error = error.Message;
+            SetError(error);
         }
     }
 
@@ -753,7 +837,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         }
         catch (Exception error)
         {
-            Error = error.Message;
+            SetError(error);
         }
     }
 
@@ -765,18 +849,35 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         }
     }
 
+    /// <summary>
+    /// Opens the log folder from the desktop process.
+    ///
+    /// The folder path comes from the core, so a headless run with a custom data
+    /// directory still points at the real logs. Opening it here, instead of
+    /// asking the daemon, keeps the window in front: a folder launched by a
+    /// background process can land behind the application.
+    /// </summary>
     [RelayCommand]
     private async Task OpenLogsAsync()
     {
         Error = string.Empty;
         try
         {
-            Responses.EnsureSuccess(
-                await _host.CallAsync(Requests.OpenLogs(), CancellationToken.None));
+            if (string.IsNullOrEmpty(LogsPath))
+            {
+                await LoadSystemInfoAsync();
+            }
+            var path = LogsPath;
+            if (string.IsNullOrEmpty(path))
+            {
+                Error = Localizer.Instance["error.logs.open"];
+                return;
+            }
+            await Task.Run(() => Windows.WindowsIntegration.OpenFolder(path));
         }
         catch (Exception error)
         {
-            Error = error.Message;
+            SetError(error);
         }
     }
 
@@ -808,7 +909,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         catch (Exception error)
         {
             IsCheckingUpdates = false;
-            Error = error.Message;
+            SetError(error);
         }
     }
 
@@ -825,6 +926,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     /// The installed version is always the first line, so the block answers
     /// "what is running" even before a release check happens. A healthy
     /// toolchain is silent: only a missing, outdated or broken one is reported.
+    /// Every failure is a code, translated here into a sentence.
     /// </summary>
     private void RenderUpdate()
     {
@@ -848,7 +950,9 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         {
             if (!string.IsNullOrEmpty(application.Error))
             {
-                parts.Add(Localizer.Instance.Format("settings.update_app_error", application.Error));
+                parts.Add(Localizer.Instance.Format(
+                    "settings.update_app_error",
+                    ErrorMessage.ForCode(application.Error)));
                 reportedError = true;
             }
             else if (application.UpdateAvailable)
@@ -863,7 +967,9 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         {
             if (!string.IsNullOrEmpty(toolchain.Error))
             {
-                parts.Add(Localizer.Instance.Format("settings.update_tools_error", toolchain.Error));
+                parts.Add(Localizer.Instance.Format(
+                    "settings.update_tools_error",
+                    ErrorMessage.ForCode(toolchain.Error)));
                 reportedError = true;
             }
             else if (!toolchain.Installed)
@@ -877,9 +983,16 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
                     string.Join(", ", toolchain.ChangedComponents)));
             }
         }
+        if (!reportedError && !string.IsNullOrEmpty(status.RestartError))
+        {
+            parts.Add(Localizer.Instance.Format(
+                "settings.update_app_error",
+                ErrorMessage.ForCode(status.RestartError)));
+            reportedError = true;
+        }
         if (!reportedError && !string.IsNullOrEmpty(status.Error))
         {
-            parts.Add(status.Error);
+            parts.Add(ErrorMessage.ForCode(status.Error));
         }
         UpdateStatus = string.Join("\n", parts);
     }
@@ -893,6 +1006,11 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
             _ => System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ru" ? "ru" : "en",
         };
         Localizer.Instance.SetLanguage(code);
+    }
+
+    private void SetError(Exception error)
+    {
+        Error = ErrorMessage.Describe(error);
     }
 
     public void Dispose()

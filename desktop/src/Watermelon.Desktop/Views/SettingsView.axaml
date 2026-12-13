@@ -9,6 +9,16 @@
   <ScrollViewer>
     <StackPanel Margin="24,20" Spacing="16" MaxWidth="860" HorizontalAlignment="Stretch">
 
+      <!-- The way back sits on the left, mirroring the gear that opens this
+           page. The window header is the only navigation the shell has. -->
+      <Button Classes="icon" HorizontalAlignment="Left" Click="OnBack"
+              ToolTip.Tip="{loc:Loc common.back}">
+        <Path Width="18" Height="18" Stretch="Uniform"
+              Stroke="{DynamicResource TextSecondary}" StrokeThickness="2"
+              StrokeLineCap="Round" StrokeJoin="Round"
+              Data="M15,4 L7,12 L15,20" />
+      </Button>
+
       <TextBlock Text="{loc:Loc settings.title}" Classes="h1" />
 
       <Border Classes="card">
@@ -49,7 +59,6 @@
               </ComboBox.ItemTemplate>
             </ComboBox>
           </Grid>
-          <CheckBox Content="{loc:Loc settings.autostart}" IsChecked="{Binding Autostart}" />
         </StackPanel>
       </Border>
 
@@ -124,6 +133,8 @@
                 <TextBlock Text="{loc:Loc settings.cookies_import}" />
               </Button>
             </Grid>
+            <!-- The badge has a fixed column so selecting a jar never changes
+                 the width of the row or the position of its actions. -->
             <ItemsControl ItemsSource="{Binding CookieJars}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="models:CookieJarRow">
@@ -132,11 +143,14 @@
                       <TextBlock Text="{Binding Source}" />
                       <TextBlock Text="{Binding CookieLabel}" Classes="caption mono" />
                     </StackPanel>
-                    <Border Grid.Column="1" Classes="pill" Margin="8,0"
+                    <Border Grid.Column="1" Classes="pill" Width="66"
+                            Margin="8,0" HorizontalAlignment="Right"
                             IsVisible="{Binding IsActive}" VerticalAlignment="Center">
-                      <TextBlock Text="{loc:Loc settings.cookies_active}" Classes="caption" />
+                      <TextBlock Text="{loc:Loc settings.cookies_active}" Classes="caption"
+                                 HorizontalAlignment="Center" />
                     </Border>
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6"
+                                VerticalAlignment="Center">
                       <Button Classes="ghost cookie-action"
                               Command="{Binding $parent[ItemsControl].((vm:SettingsViewModel)DataContext).UseCookieCommand}"
                               CommandParameter="{Binding}">
@@ -157,12 +171,38 @@
         </StackPanel>
       </Border>
 
-      <!-- One card groups the secondary configuration: diagnostics, the release
-           channel and the defaults a quick download uses. Logs stay first
-           because they are the first place to look when something fails. -->
+      <!-- One card groups the secondary configuration. The order follows how
+           often each block is used: quick download defaults first, then the
+           session switch, then diagnostics and the release channel. -->
       <Border Classes="card">
         <StackPanel Spacing="16">
           <TextBlock Text="{loc:Loc settings.other}" Classes="h2" />
+
+          <StackPanel Spacing="10">
+            <TextBlock Text="{loc:Loc settings.quick}" FontWeight="SemiBold" />
+            <StackPanel Orientation="Horizontal" Spacing="10">
+              <CheckBox Content="{loc:Loc settings.quick_fixed}"
+                        IsChecked="{Binding QuickFixedQuality}" />
+              <ComboBox Width="110"
+                        ItemsSource="{Binding QuickHeights}"
+                        SelectedItem="{Binding SelectedQuickHeight}"
+                        IsEnabled="{Binding QuickFixedQuality}">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:SettingOption">
+                    <TextBlock Text="{Binding Label}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+            </StackPanel>
+            <CheckBox Content="{loc:Loc settings.quick_remove_ads}"
+                      IsChecked="{Binding QuickRemoveAds}" />
+          </StackPanel>
+
+          <Border Height="1" Background="{DynamicResource Border}" />
+
+          <CheckBox Content="{loc:Loc settings.autostart}" IsChecked="{Binding Autostart}" />
+
+          <Border Height="1" Background="{DynamicResource Border}" />
 
           <StackPanel Spacing="10">
             <TextBlock Text="{loc:Loc settings.logs}" FontWeight="SemiBold" />
@@ -183,28 +223,6 @@
             <TextBlock Text="{loc:Loc settings.update_hint}" Classes="caption" />
             <TextBlock Text="{Binding UpdateStatus}" Classes="caption"
                        IsVisible="{Binding UpdateStatus, Converter={StaticResource NotEmpty}}" />
-          </StackPanel>
-
-          <Border Height="1" Background="{DynamicResource Border}" />
-
-          <StackPanel Spacing="10">
-            <TextBlock Text="{loc:Loc settings.quick}" FontWeight="SemiBold" />
-            <StackPanel Orientation="Horizontal" Spacing="10">
-              <CheckBox Content="{loc:Loc settings.quick_fixed}"
-                        IsChecked="{Binding QuickFixedQuality}" />
-              <ComboBox Width="110"
-                        ItemsSource="{Binding QuickHeights}"
-                        SelectedItem="{Binding SelectedQuickHeight}"
-                        IsEnabled="{Binding QuickFixedQuality}">
-                <ComboBox.ItemTemplate>
-                  <DataTemplate x:DataType="vm:SettingOption">
-                    <TextBlock Text="{Binding Label}" />
-                  </DataTemplate>
-                </ComboBox.ItemTemplate>
-              </ComboBox>
-            </StackPanel>
-            <CheckBox Content="{loc:Loc settings.quick_remove_ads}"
-                      IsChecked="{Binding QuickRemoveAds}" />
           </StackPanel>
         </StackPanel>
       </Border>

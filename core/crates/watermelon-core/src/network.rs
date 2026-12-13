@@ -14,7 +14,7 @@ use tokio::sync::{Mutex, RwLock};
 
 use watermelon_domain::{
     AppSettings, CookieBrowser, CookieJar, CookieJarId, CookieJarSource, CookieMode,
-    NetworkSettings, ParsedCookieJar, ProxyEndpoint,
+    CookieSettings, NetworkSettings, ParsedCookieJar, ProxyEndpoint, ProxySettings,
 };
 use watermelon_engine_api::{Engine, EngineContext};
 use watermelon_infrastructure::NetworkState;
@@ -121,6 +121,10 @@ impl NetworkService {
 
     /// Materializes the selected cookie jar into a private file for one engine
     /// call. The file disappears when the returned value is dropped.
+    ///
+    /// A jar that vanished from the vault is not a failed download: the request
+    /// simply continues without cookies. The switch and the selection stay as
+    /// the user left them, and the warning in the log explains the fallback.
     pub async fn materialize(
         &self,
     ) -> Result<Option<watermelon_engine_api::ResolvedCookies>, String> {
@@ -137,7 +141,11 @@ impl NetworkService {
             .await
             .map_err(|error| error.to_string())?
         else {
-            return Err("the selected cookie jar is missing from the vault".to_string());
+            self.logger.log(
+                LogEntry::new(LogLevel::Warn, "network", "selected cookie jar is missing")
+                    .field("jar_id", id.to_string()),
+            );
+            return Ok(None);
         };
         let file = self
             .files
@@ -217,17 +225,17 @@ impl NetworkService {
         Ok(true)
     }
 
-    /// Applies a settings update and returns the normalized network settings.
+    /// Applies a proxy block and returns the normalized settings.
     ///
     /// The `has_password` flag is derived from the vault, not from the client
     /// request, so the UI can never claim a password exists when it does not.
     /// Turning the proxy off keeps the stored password: the switch disables the
     /// route, it does not destroy a credential the user may need again.
-    pub async fn apply(
+    pub async fn apply_proxy(
         &self,
-        mut network: NetworkSettings,
+        mut proxy: ProxySettings,
         update: ProxyPasswordUpdate,
-    ) -> Result<NetworkSettings, String> {
+    ) -> Result<ProxySettings, String> {
         // A rejected configuration must not leave the vault half-applied, so
         // the previous secret is restored when validation fails.
         let previous = self
@@ -257,11 +265,11 @@ impl NetworkService {
             .await
             .map_err(|error| error.to_string())?
             .is_some();
-        if let Some(endpoint) = &mut network.proxy.endpoint {
+        if let Some(endpoint) = &mut proxy.endpoint {
             endpoint.has_password = stored && endpoint.username.is_some();
         }
 
-        if let Err(error) = network.validate() {
+        if let Err(error) = proxy.validate() {
             match previous {
                 Some(value) => {
                     let _ = self.secrets.set(PROXY_PASSWORD_KEY, &value).await;
@@ -272,7 +280,31 @@ impl NetworkService {
             }
             return Err(error.to_string());
         }
-        Ok(network)
+        Ok(proxy)
+    }
+
+    /// Applies a cookie selection.
+    ///
+    /// A jar id that no longer exists is dropped instead of failing the whole
+    /// patch: the switch stays on, the next download runs without cookies and
+    /// the list reports the empty selection.
+    pub async fn apply_cookies(
+        &self,
+        mut cookies: CookieSettings,
+    ) -> Result<CookieSettings, String> {
+        if let Some(id) = cookies.jar_id {
+            if self
+                .cookies
+                .get(id)
+                .await
+                .map_err(|error| error.to_string())?
+                .is_none()
+            {
+                cookies.jar_id = None;
+            }
+        }
+        cookies.validate().map_err(|error| error.to_string())?;
+        Ok(cookies)
     }
 
     /// Tests a proxy, or a direct connection when no endpoint is given.
@@ -393,9 +425,11 @@ impl NetworkService {
         Ok(jar)
     }
 
-    /// Removes a jar from the vault and the database. If it was selected, the
-    /// selection is cleared so the next download does not reference a missing
-    /// secret.
+    /// Removes a jar from the vault and the database.
+    ///
+    /// Removing the selected jar selects the newest remaining one, because the
+    /// switch expresses the user's intent to use cookies, not a single file.
+    /// The mode is left untouched: only an explicit switch change disables it.
     pub async fn delete(&self, id: CookieJarId) -> Result<(), String> {
         let _guard = self.collection.lock().await;
         self.vault
@@ -412,7 +446,12 @@ impl NetworkService {
             .await
             .map_err(|error| error.to_string())?;
         if settings.network.cookies.jar_id == Some(id) {
-            settings.network.clear_cookie_jar();
+            let remaining = self
+                .cookies
+                .list()
+                .await
+                .map_err(|error| error.to_string())?;
+            settings.network.cookies.jar_id = remaining.first().map(|jar| jar.id);
             self.settings_store
                 .save(&settings)
                 .await

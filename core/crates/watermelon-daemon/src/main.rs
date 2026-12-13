@@ -26,7 +26,7 @@ use watermelon_ipc::{pipe_name, CoreEventBus, IpcServer};
 use watermelon_platform::{
     version_string, DpapiCookieVault, InstanceLock, TemporaryCookieFiles, WindowsProcessRunner,
 };
-use watermelon_ports::{Logger, SettingsStore};
+use watermelon_ports::{LogEntry, LogLevel, Logger, SettingsStore};
 use watermelon_toolchain::{InstallProgress, ProgressSink, ToolchainManager};
 
 #[derive(Parser, Debug)]
@@ -184,7 +184,13 @@ async fn run(arguments: Arguments) -> Result<(), String> {
     let scheduler_tx = scheduler.sender();
 
     let probes = Arc::new(ProbeService::new(context.clone()));
-    let updates = UpdateCoordinator::new(context.clone(), scheduler_tx.clone(), cancel.clone());
+    let restart = watermelon_core::read_restart_marker(&data_dir);
+    let updates = UpdateCoordinator::new(
+        context.clone(),
+        scheduler_tx.clone(),
+        cancel.clone(),
+        restart,
+    );
 
     let api = Arc::new(ApiService::new(
         context.clone(),
@@ -248,6 +254,29 @@ async fn run(arguments: Arguments) -> Result<(), String> {
 
     cancel.cancel();
     let _ = tokio::time::timeout(std::time::Duration::from_secs(20), scheduler_task).await;
+
+    // The installer must not start while the core still owns its files. The
+    // coordinator hands it over right before the shutdown, and this is the
+    // first point where the scheduler, the IPC server and the database are
+    // released.
+    if let Some(installer) = updates.take_installer().await {
+        logger.log(
+            LogEntry::new(LogLevel::Info, "daemon", "starting installer")
+                .field("path", installer.to_string_lossy().to_string()),
+        );
+        let started = std::process::Command::new(&installer)
+            .arg("/VERYSILENT")
+            .arg("/SUPPRESSMSGBOXES")
+            .arg("/NORESTART")
+            .arg("/FORCECLOSEAPPLICATIONS")
+            .spawn();
+        if let Err(error) = started {
+            logger.log(
+                LogEntry::new(LogLevel::Error, "daemon", "installer start failed")
+                    .field("error", error.to_string()),
+            );
+        }
+    }
 
     logger.log(watermelon_ports::LogEntry::new(
         watermelon_ports::LogLevel::Info,

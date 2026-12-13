@@ -647,9 +647,24 @@ impl Scheduler {
             updated.state = next;
             updated.updated_at = Utc::now();
             if next == JobState::Failed {
+                // The first failed task carries the reason the user can act on.
+                // A generic "all tasks failed" would hide a missing tool or a
+                // full disk behind an unhelpful sentence.
+                let cause = self
+                    .context
+                    .tasks
+                    .tasks_in_states(job_id, &[TaskState::Failed])
+                    .await
+                    .ok()
+                    .and_then(|tasks| tasks.into_iter().find_map(|task| task.error));
                 updated.error = Some(ErrorInfo {
-                    code: "job.failed".to_string(),
-                    message: "all tasks failed".to_string(),
+                    code: cause
+                        .as_ref()
+                        .map(|error| error.code.clone())
+                        .unwrap_or_else(|| "job.failed".to_string()),
+                    message: cause
+                        .map(|error| error.message)
+                        .unwrap_or_else(|| "all tasks failed".to_string()),
                 });
             }
             let _ = self.context.store.update_job(&updated).await;

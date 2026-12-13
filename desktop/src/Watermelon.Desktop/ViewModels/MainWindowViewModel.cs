@@ -15,6 +15,11 @@ namespace Watermelon.Desktop.ViewModels;
 /// shell shows a banner only while something needs the user's attention: a lost
 /// connection or a warning pushed by the core. Events arrive on a background
 /// thread and are marshalled to the UI thread before any collection is touched.
+///
+/// After an application update the core keeps a restart marker until the window
+/// confirms that cookies, settings and downloads are back from the database.
+/// The overlay covers the window during that load, so the user never sees a
+/// half-restored page.
 /// </summary>
 public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 {
@@ -22,6 +27,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly ThemeService _theme = new();
     private CancellationTokenSource? _lifetime;
     private bool _reconnecting;
+    private string _bannerCode = string.Empty;
+    private string _bannerDetail = string.Empty;
 
     [ObservableProperty]
     private bool _isSettingsOpen;
@@ -72,25 +79,57 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         try
         {
             await _host.ConnectAsync(_lifetime.Token);
-            await RefreshAllAsync(_lifetime.Token);
-            await RefreshUpdateStatusAsync(_lifetime.Token);
+            await LoadAsync(_lifetime.Token);
+            await CompleteUpdateAsync(_lifetime.Token);
+        }
+        catch (OperationCanceledException)
+        {
         }
         catch (Exception error)
         {
             await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
             {
-                Banner = error.Message;
-                HasBanner = true;
+                // A failed restore must never leave the window covered: the
+                // user gets the reason and the page becomes usable.
+                IsUpdatingApplication = false;
+                UpdateProgress = 0;
+                IsUpdateProgressIndeterminate = false;
             });
+            await SetBannerAsync("error.request.failed", ErrorMessage.Describe(error));
         }
     }
 
-    private async Task RefreshAllAsync(CancellationToken cancellationToken)
+    /// <summary>
+    /// Loads every piece of state the window renders.
+    ///
+    /// The order matters: settings and the options catalog are applied before
+    /// the update overlay is removed, because a quick download reads the stored
+    /// defaults and the quality list is built from the catalog.
+    /// </summary>
+    private async Task LoadAsync(CancellationToken cancellationToken)
     {
-        await Add.LoadAsync(cancellationToken);
-        await Settings.LoadOutputRootAsync();
+        var snapshot = await _host.RefreshSnapshotAsync(cancellationToken);
+        await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => ApplySnapshot(snapshot));
         await Settings.LoadCookiesAsync();
         await Settings.LoadSystemInfoAsync();
+        await Add.LoadAsync(cancellationToken);
+        await RefreshUpdateStatusAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Confirms that the new build loaded its data.
+    ///
+    /// The core removes the restart marker only after this request, so a
+    /// failure to load reports the reason and releases the overlay instead of
+    /// covering the window forever.
+    /// </summary>
+    private async Task CompleteUpdateAsync(CancellationToken cancellationToken)
+    {
+        var status = await _host.ReadyAsync(cancellationToken);
+        if (status is not null)
+        {
+            ApplyUpdate(status);
+        }
     }
 
     /// <summary>
@@ -116,28 +155,28 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             _reconnecting = !connected;
             if (connected)
             {
-                HasBanner = false;
-                Banner = string.Empty;
+                ClearBanner();
                 return;
             }
-            Banner = Localizer.Instance["status.reconnecting"];
-            HasBanner = true;
+            SetBanner("core.disconnected", Localizer.Instance["status.reconnecting"]);
         });
     }
 
     private void OnSnapshot(SnapshotDto snapshot)
     {
-        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-        {
-            Settings.Apply(snapshot.Settings ?? new SettingsDto());
-            Settings.ApplyOutputRoot(snapshot.OutputRoot);
-            Settings.ApplyOptionsCatalog(snapshot.OptionsCatalog);
-            Add.ApplyOptionsCatalog(snapshot.OptionsCatalog);
-            _theme.Apply(snapshot.Settings?.Theme ?? "system");
-            _ = Add.Downloads.LoadAsync(CancellationToken.None);
-            _ = Settings.LoadCookiesAsync();
-            HasBanner = false;
-        });
+        Avalonia.Threading.Dispatcher.UIThread.Post(() => ApplySnapshot(snapshot));
+    }
+
+    /// <summary>Applies one stored snapshot to both pages.</summary>
+    private void ApplySnapshot(SnapshotDto snapshot)
+    {
+        Settings.Apply(snapshot.Settings ?? new SettingsDto());
+        Settings.ApplyOutputRoot(snapshot.OutputRoot);
+        Settings.ApplyOptionsCatalog(snapshot.OptionsCatalog);
+        Add.ApplyOptionsCatalog(snapshot.OptionsCatalog);
+        _theme.Apply(snapshot.Settings?.Theme ?? "system");
+        HasBanner = false;
+        _bannerCode = string.Empty;
     }
 
     private void OnEvent(Event value)
@@ -176,8 +215,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             }
             if (value.KindCase == Event.KindOneofCase.Warning)
             {
-                Banner = $"{value.Warning.Code}: {value.Warning.Message}";
-                HasBanner = true;
+                SetBanner(
+                    value.Warning.Code,
+                    ErrorMessage.ForCode(value.Warning.Code, value.Warning.Message));
             }
         });
     }
@@ -193,24 +233,30 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     /// Drives the full-window update overlay.
     ///
     /// Only an application update shows it: a toolchain install keeps working
-    /// in the background and must not cover the page. The overlay disappears on
-    /// every other state, including a failure.
+    /// in the background and must not cover the page. A restart pending state
+    /// covers the window until the new build confirms that its data is loaded,
+    /// which is the last step of a seamless update.
     /// </summary>
     private void ApplyUpdateOverlay(UpdateStatusDto status)
     {
         var installing = status.State is "downloading_application" or "restarting";
         var application = status.Application;
-        IsUpdatingApplication = installing && application is { UpdateAvailable: true };
+        IsUpdatingApplication = status.RestartPending
+            || (installing && application is { UpdateAvailable: true });
         if (!IsUpdatingApplication)
         {
             UpdateProgress = 0;
             IsUpdateProgressIndeterminate = false;
+            if (!string.IsNullOrEmpty(status.RestartError))
+            {
+                SetBanner(status.RestartError, ErrorMessage.ForCode(status.RestartError));
+            }
             return;
         }
         var total = application?.TotalBytes ?? 0;
         var downloaded = application?.DownloadedBytes ?? 0;
-        IsUpdateProgressIndeterminate = total == 0;
-        UpdateProgress = total == 0
+        IsUpdateProgressIndeterminate = status.RestartPending || total == 0;
+        UpdateProgress = status.RestartPending || total == 0
             ? 0
             : Math.Clamp(downloaded * 100.0 / total, 0, 100);
     }
@@ -233,11 +279,38 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             Add.RefreshLocalization();
             Settings.RefreshLocalization();
             OnPropertyChanged(nameof(SettingsToggleTip));
-            if (_reconnecting)
+            if (_bannerCode.Length == 0)
             {
-                Banner = Localizer.Instance["status.reconnecting"];
+                return;
             }
+            Banner = _bannerCode == "core.disconnected"
+                ? Localizer.Instance["status.reconnecting"]
+                : ErrorMessage.ForCode(_bannerCode, _bannerDetail);
         });
+    }
+
+    private async Task SetBannerAsync(string code, string text)
+    {
+        await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            SetBanner(code, text);
+        });
+    }
+
+    private void SetBanner(string code, string text, string detail = "")
+    {
+        _bannerCode = code;
+        _bannerDetail = detail;
+        Banner = text;
+        HasBanner = true;
+    }
+
+    private void ClearBanner()
+    {
+        _bannerCode = string.Empty;
+        _bannerDetail = string.Empty;
+        Banner = string.Empty;
+        HasBanner = false;
     }
 
     /// <summary>Opens the settings page over the add page, or returns to it.</summary>
@@ -248,10 +321,21 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(SettingsToggleTip));
     }
 
+    /// <summary>Returns to the add page when settings are open.</summary>
+    public void CloseSettings()
+    {
+        if (!IsSettingsOpen)
+        {
+            return;
+        }
+        IsSettingsOpen = false;
+        OnPropertyChanged(nameof(SettingsToggleTip));
+    }
+
     [RelayCommand]
     private void DismissBanner()
     {
-        HasBanner = false;
+        ClearBanner();
     }
 
     public void Dispose()

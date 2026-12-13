@@ -22,18 +22,23 @@
         </Border.Transitions>
       </Border>
 
-      <StackPanel Spacing="4">
-        <TextBlock Text="{loc:Loc add.title}" Classes="h1" />
-        <TextBlock Text="{loc:Loc add.subtitle}" Classes="caption" />
+      <!-- The identity sits above the composer instead of a page heading: the
+           add page is the main screen, so the brand is the heading. -->
+      <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Center">
+        <views:BrandMark Width="44" Height="44" VerticalAlignment="Center" />
+        <TextBlock Text="Watermelon" FontSize="34" FontWeight="SemiBold"
+                   VerticalAlignment="Center" />
       </StackPanel>
 
       <Border Classes="card">
         <StackPanel Spacing="10">
           <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
             <TextBox Grid.Column="0"
+                     x:Name="UrlBox"
                      Text="{Binding Url}"
                      PlaceholderText="{loc:Loc add.url}"
-                     FontSize="14" />
+                     FontSize="14"
+                     KeyDown="OnUrlKeyDown" />
             <Button Grid.Column="1" Classes="primary"
                     Command="{Binding QuickDownloadCommand}"
                     IsEnabled="{Binding !IsQuickStarting}">
@@ -45,7 +50,8 @@
               <TextBlock Text="{loc:Loc add.configure}" />
             </Button>
           </Grid>
-          <TextBlock Text="{Binding Status}" Classes="caption" />
+          <TextBlock Text="{Binding Status}" Classes="caption"
+                     IsVisible="{Binding Status, Converter={StaticResource NotEmpty}}" />
           <TextBlock Text="{Binding Error}" Foreground="{DynamicResource DangerBrush}"
                      IsVisible="{Binding Error, Converter={StaticResource NotEmpty}}" />
         </StackPanel>
@@ -90,25 +96,33 @@
       <Border Classes="card" IsVisible="{Binding ShowQuality}">
         <StackPanel Spacing="12">
           <TextBlock Text="{Binding OptionsTitle}" Classes="h2" />
-          <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="12">
+          <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="12">
             <!-- One selector is visible at a time, so the card keeps a single
                  choice in a single place instead of growing a second control. -->
             <ComboBox Grid.Column="0" Width="160"
                       ItemsSource="{Binding QualityOptions}"
                       SelectedItem="{Binding SelectedQuality}"
-                      IsVisible="{Binding !AudioOnly}" />
+                      IsVisible="{Binding !AudioOnly}">
+              <ComboBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:SettingOption">
+                  <TextBlock Text="{Binding Label}" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
             <ComboBox Grid.Column="0" Width="160"
                       ItemsSource="{Binding AudioFormats}"
                       SelectedItem="{Binding AudioFormat}"
                       IsVisible="{Binding AudioOnly}" />
-            <CheckBox Grid.Column="1" Content="{loc:Loc add.audio}"
-                      IsChecked="{Binding AudioOnly}" />
-            <!-- A per-download switch: this card can strip sponsor segments
-                 without changing the stored quick download defaults. -->
+            <!-- Both per-download switches read as choices, not as form
+                 controls, so they share one chip style. -->
+            <ToggleButton Grid.Column="1" Classes="chip" VerticalAlignment="Center"
+                          Content="{loc:Loc add.audio}"
+                          IsChecked="{Binding AudioOnly}" />
             <ToggleButton Grid.Column="2" Classes="chip" VerticalAlignment="Center"
+                          HorizontalAlignment="Left"
                           Content="{loc:Loc add.no_ads}"
                           IsChecked="{Binding RemoveAds}" />
-            <Button Grid.Column="4" Classes="primary"
+            <Button Grid.Column="3" Classes="primary"
                     Command="{Binding CreateCommand}"
                     IsEnabled="{Binding CanCreate}">
               <TextBlock Text="{loc:Loc add.download}" />
@@ -119,9 +133,21 @@
         </StackPanel>
       </Border>
 
-      <Border IsVisible="{Binding Downloads.HasJobs}">
-        <views:DownloadsView DataContext="{Binding Downloads}" />
-      </Border>
+      <!-- The list has its own collapse control so a long history never pushes
+           the composer out of view. The heading and the toggle stay visible
+           while the rows are hidden. -->
+      <StackPanel Spacing="10" IsVisible="{Binding ShowDownloadsToggle}">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Grid.Column="0" Text="{loc:Loc downloads.title}" Classes="h2"
+                     VerticalAlignment="Center" />
+          <Button Grid.Column="1" Classes="ghost" Command="{Binding ToggleDownloadsCommand}">
+            <TextBlock Text="{Binding DownloadsToggleLabel}" Classes="caption" />
+          </Button>
+        </Grid>
+        <Border IsVisible="{Binding HasDownloads}">
+          <views:DownloadsView DataContext="{Binding Downloads}" />
+        </Border>
+      </StackPanel>
 
     </StackPanel>
   </ScrollViewer>

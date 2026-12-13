@@ -86,24 +86,35 @@ typed channel, so the core can run headless.
 
 ## Desktop
 
-The add page has one composer. Pasting a link and pressing **Download now**
-sends one request: the core probes the URL and creates a job with the best
-available quality. **Set options** starts an explicit inspection and reveals the
-quality card; the items card appears only when the source resolves to more than
-one item, such as a playlist. The composer stays centered while the page is
-empty and glides back to the middle when the last card or download disappears.
+The add page has one composer. The brand sits above the input instead of a page
+heading, and the header carries only one control: a gear on the left that opens
+settings and becomes the back arrow inside them. Pasting a link and pressing
+**Download now** sends one request: the core probes the URL and creates a job
+with the best available quality. **Set options** starts an explicit inspection
+and reveals the quality card; the items card appears only when the source
+resolves to more than one item, such as a playlist. The composer stays centered
+while the page is empty and glides back to the middle when the last card or
+download disappears.
 
-Downloads are rendered inside the add page, below the composer. There is no
-separate queue tab and no row selection: every row carries its own pause,
+Enter in the link field runs the action the page currently offers: the explicit
+download while the options card is open, the quick download otherwise. The queued
+confirmation disappears five seconds after it appears.
+
+Downloads are rendered inside the add page, below the composer, with their own
+collapse control so a long history never pushes the composer out of view. There
+is no separate queue tab and no row selection: every row carries its own pause,
 resume and remove actions, and the scheduler pushes an aggregate with speed and
 remaining time. A finished row shows only its title, its state and a remove
-action that drops the row while the downloaded file stays. The header carries
-the logo and a gear: the add page is the main screen, and settings open over it
-from the gear.
+action that drops the row while the downloaded file stays.
+
+The back mouse button closes settings and does nothing anywhere else.
 
 While an application update is installed, the window is covered by an
 **Updating Watermelon** card with a progress bar. A toolchain update never
-covers the page.
+covers the page. After the installer replaces the files, the new build keeps the
+same card until its snapshot, settings, cookies and downloads are back from the
+database, so the user never sees a half-restored page. A failed restore reports
+the reason instead of leaving the window covered.
 
 Closing the window hides it to the tray. Minimizing keeps the window on the
 taskbar. The window is never destroyed, so opening it from the tray always
@@ -114,7 +125,8 @@ keeps working so a download is never interrupted by closing a window.
 
 Settings apply immediately. Every control sends a patch with only the fields
 the user changed, so two clients cannot overwrite each other's unrelated
-values.
+values. Theme, language, proxy, cookies and quick download defaults are separate
+blocks: changing the theme never rewrites the cookie selection.
 
 - **Output folder** is a single folder chosen with the system picker. Every new
   job writes there. Earlier folders stay recorded so artifacts of previous
@@ -123,11 +135,13 @@ values.
   and the switch are visible. Turning it off keeps the endpoint, the bypass
   list, the stored password and the selected cookie jar, so turning it on again
   restores the previous configuration.
-- **Other** groups the secondary configuration. Logs open the data folder that
-  contains the JSONL log files. The update block shows the installed version and
-  only reports a toolchain that is missing, outdated or broken. **Check for
-  updates** checks the application release channel and the toolchain channels in
-  one pass; a found update is installed immediately.
+- **Other** groups the secondary configuration in one order: **Download now**
+  defaults first, then **Start with Windows**, then **Logs** and **Updates**.
+  Logs open the folder that contains the JSONL log files in front of the
+  application. The update block shows the installed version and only reports a
+  toolchain that is missing, outdated or broken. **Check for updates** checks
+  the application release channel and the toolchain channels in one pass; a
+  found update is installed immediately.
 - **Download now** holds the defaults a quick download uses: a fixed height
   instead of the best available one, and SponsorBlock removal of paid promotion.
 
@@ -143,6 +157,10 @@ single download.
   job record or a log. Deleting it is an explicit action.
 - The HTTP client used for toolchain downloads and update checks honors the
   same proxy. A saved change rebuilds it immediately.
+- The switch expresses intent, not a guarantee. A proxy that is off, or on with
+  an empty address, downloads directly. A configured proxy that does not answer
+  fails the download with an explanation instead of silently going around it,
+  because a direct request would expose the real address.
 - Cookies are a switch over a selected jar. A jar is collected from a browser
   profile by yt-dlp's own extractor, parsed by the core, encrypted with DPAPI and
   stored outside the database. Only metadata (source, domains, count, expiry) is
@@ -152,6 +170,10 @@ single download.
   leftovers from an interrupted process are cleaned at startup.
 - A Netscape `cookies.txt` file can be imported. It is the recovery path when a
   browser protects its cookie database with app-bound encryption.
+- Removing the selected jar selects the newest remaining one. Removing the last
+  jar keeps the switch on and downloads run without cookies; the list says that
+  no jar is selected. A selected jar that vanished from the vault also falls
+  back to a cookie-less request with a warning in the log.
 - `impersonate` selects a TLS fingerprint for sites that reject the default
   client.
 
@@ -170,15 +192,16 @@ its playlist and index.
 
 A probe reports the video heights that actually exist for an item, highest
 first. The explicit configuration path offers only those heights, and for a
-mixed selection only the heights every selected item has. `best` and `audio`
-remain abstract choices. Selecting **Audio only** replaces the height selector
-with the audio format selector; the format list comes from the core, so a new
-format or a second engine needs no client change. **No ads** removes paid
-promotion segments with SponsorBlock for the job being configured. A flat
-playlist entry carries no format metadata, so those items download the best
-available quality per item. The quick download path uses the defaults stored in
-settings, which can pin a height (falling back to the best stream the item
-offers) and remove paid promotion.
+mixed selection only the heights every selected item has. **Best** and **audio**
+remain abstract choices; the list is translated, so the Russian interface reads
+**Лучшее**. **Audio only** and **No ads** are chips in the options card: audio
+replaces the height selector with the audio format selector, and no ads removes
+paid promotion segments with SponsorBlock for the job being configured. The
+format list comes from the core, so a new format or a second engine needs no
+client change. A flat playlist entry carries no format metadata, so those items
+download the best available quality per item. The quick download path uses the
+defaults stored in settings, which can pin a height (falling back to the best
+stream the item offers) and remove paid promotion.
 
 ## Behavior
 
@@ -193,6 +216,8 @@ offers) and remove paid promotion.
   its staging; the request answers after the process tree is gone. Removing a
   finished job deletes only the row: the file and its library record stay.
   Every connected client drops the row on the removal event.
+- A failed job reports the reason of its first failed task, so a missing tool,
+  a full disk or a rejected cookie jar is visible instead of a generic failure.
 - A task is complete only after its files are moved and recorded in the library.
 - The library is a core record used for duplicate detection and is available
   through `watermelon-cli library`; the desktop application does not render it.
@@ -215,10 +240,13 @@ asking the user. A job keeps the toolchain set it was created with, so an update
 never changes the tools an existing download runs on.
 
 The settings button runs the same pass on demand. When an application update is
-found, the installer is downloaded and verified, the core stops and the
-installer replaces the application files; the new core then installs the
-toolchain on its first maintenance tick. When only the toolchain is outdated, it
-is installed and activated in place without restarting the application.
+found, the installer is downloaded and verified, the core writes a restart
+marker, stops and lets the daemon entry point start the installer after every
+file handle is released. The installer runs silently, replaces the files and
+starts the new build. The new build sees the marker, covers the window with the
+update card until its snapshot, settings, cookies and downloads are loaded, and
+then removes the marker. When only the toolchain is outdated, it is installed
+and activated in place without restarting the application.
 
 Every artifact digest is recorded in the manifest and verified again before it
 is unpacked. Python archives and Deno builds are additionally checked against

@@ -119,10 +119,11 @@ public static class Requests
         OutputRootSet = new OutputRootSetRequest { Path = path },
     };
 
-    public static Request OpenLogs() => new() { LogsOpen = new LogsOpenRequest() };
-
     public static Request UpdateStatus() => new() { UpdateStatus = new UpdateStatusRequest() };
 
     /// <summary>Starts a check-and-install pass for the application and tools.</summary>
     public static Request RunUpdates() => new() { UpdatesRun = new UpdatesRunRequest() };
+
+    /// <summary>Confirms that the new build loaded its data after an update.</summary>
+    public static Request UpdateReady() => new() { UpdateReady = new UpdateReadyRequest() };
 }

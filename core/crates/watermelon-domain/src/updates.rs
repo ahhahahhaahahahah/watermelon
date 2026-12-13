@@ -76,4 +76,10 @@ pub struct UpdateStatus {
     pub application: UpdateApplication,
     pub toolchain: UpdateToolchain,
     pub error: String,
+    /// True after an installer replaced the files and the new build has not
+    /// confirmed that its data is loaded. The window stays covered until the
+    /// client sends `update_ready`.
+    pub restart_pending: bool,
+    /// Stable code describing why the previous update did not finish.
+    pub restart_error: String,
 }

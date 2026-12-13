@@ -12,12 +12,12 @@ use watermelon_domain::{
     TaskProgress, ThemeMode, ToolchainRecord, UpdateStatus,
 };
 use watermelon_ipc::proto::{
-    probe_event_dto, ArtifactDto, CookieJarDto, DownloadOptionsCatalogDto, DownloadOptionsDto,
-    ErrorDto, JobDto, JobProgressDto, LibraryEntryDto, LogsDto, NamingTemplatesDto,
-    NetworkProxyDto, NetworkSettingsDto, NetworkTestDto, ProbeEventDto, ProbeFinishedEventDto,
-    ProbeItemDto, ProbeItemEventDto, ProbeProgressEventDto, ProfileDto, SettingsDto, SettingsPatch,
-    TaskDto, TaskProgressDto, ToolchainComponentDto, ToolchainDto, UpdateApplicationDto,
-    UpdateStatusDto, UpdateToolchainDto,
+    probe_event_dto, ArtifactDto, CookieJarDto, CookieSelectionPatch, DownloadOptionsCatalogDto,
+    DownloadOptionsDto, ErrorDto, JobDto, JobProgressDto, LibraryEntryDto, LogsDto,
+    NamingTemplatesDto, NetworkProxyDto, NetworkProxyPatch, NetworkSettingsDto, NetworkTestDto,
+    ProbeEventDto, ProbeFinishedEventDto, ProbeItemDto, ProbeItemEventDto, ProbeProgressEventDto,
+    ProfileDto, SettingsDto, SettingsPatch, TaskDto, TaskProgressDto, ToolchainComponentDto,
+    ToolchainDto, UpdateApplicationDto, UpdateStatusDto, UpdateToolchainDto,
 };
 use watermelon_ports::{ProbeEvent, ProxyTest};
 
@@ -359,7 +359,9 @@ pub fn cookie_jar_to_dto(jar: &CookieJar, active: bool) -> CookieJarDto {
 ///
 /// Only fields present in the patch are replaced. Values the settings page does
 /// not own, such as the toolchain retention count and the default output root,
-/// stay untouched even when two clients save at the same time.
+/// stay untouched even when two clients save at the same time. The proxy and
+/// cookie blocks are independent, so changing the theme never rewrites the
+/// network selection.
 pub fn apply_settings_patch(
     settings: &mut AppSettings,
     patch: &SettingsPatch,
@@ -383,8 +385,19 @@ pub fn apply_settings_patch(
             }
         })?;
     }
-    if let Some(network) = &patch.network {
-        settings.network = network_from_dto(network);
+    if let Some(value) = &patch.proxy {
+        settings.network.proxy = proxy_settings_from_patch(value, &settings.network.proxy);
+    }
+    if let Some(value) = &patch.cookies {
+        settings.network.cookies = cookie_settings_from_patch(value);
+    }
+    if let Some(value) = &patch.impersonate {
+        let trimmed = value.trim();
+        settings.network.impersonate = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
     }
     if let Some(value) = patch.quick_download_height {
         settings.quick_download.height = value;
@@ -396,6 +409,72 @@ pub fn apply_settings_patch(
         settings.quick_download.remove_ads = value;
     }
     settings.validate()
+}
+
+/// Rebuilds the proxy block from a patch.
+///
+/// The patch carries the full address, so an empty host disables the endpoint
+/// while the mode keeps the user's intent. Turning the switch off keeps the
+/// previous endpoint and bypass list, so turning it on again restores them.
+fn proxy_settings_from_patch(patch: &NetworkProxyPatch, previous: &ProxySettings) -> ProxySettings {
+    let mode = if patch.enabled {
+        ProxyMode::Manual
+    } else {
+        ProxyMode::Disabled
+    };
+    if !patch.enabled {
+        return ProxySettings {
+            mode,
+            endpoint: previous.endpoint.clone(),
+            bypass: previous.bypass.clone(),
+        };
+    }
+    let bypass = patch
+        .bypass
+        .iter()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .collect();
+    ProxySettings {
+        mode,
+        endpoint: proxy_endpoint_from_patch(patch),
+        bypass,
+    }
+}
+
+/// Builds a proxy endpoint from the fields of a patch.
+fn proxy_endpoint_from_patch(patch: &NetworkProxyPatch) -> Option<ProxyEndpoint> {
+    let host = patch.host.trim();
+    if host.is_empty() || patch.port == 0 || patch.port > u16::MAX as u32 {
+        return None;
+    }
+    Some(ProxyEndpoint {
+        scheme: ProxyScheme::parse(&patch.scheme).unwrap_or(ProxyScheme::Http),
+        host: host.to_string(),
+        port: patch.port as u16,
+        username: if patch.username.trim().is_empty() {
+            None
+        } else {
+            Some(patch.username.trim().to_string())
+        },
+        has_password: false,
+    })
+}
+
+/// Builds the cookie selection from a patch.
+fn cookie_settings_from_patch(patch: &CookieSelectionPatch) -> CookieSettings {
+    CookieSettings {
+        mode: if patch.enabled {
+            CookieMode::Jar
+        } else {
+            CookieMode::Disabled
+        },
+        jar_id: if patch.jar_id.trim().is_empty() {
+            None
+        } else {
+            patch.jar_id.parse().ok()
+        },
+    }
 }
 
 pub fn profile_to_dto(profile: &Profile) -> ProfileDto {
@@ -537,6 +616,8 @@ pub fn update_status_to_dto(status: &UpdateStatus) -> UpdateStatusDto {
             error: status.toolchain.error.clone(),
         }),
         error: status.error.clone(),
+        restart_pending: status.restart_pending,
+        restart_error: status.restart_error.clone(),
     }
 }
 

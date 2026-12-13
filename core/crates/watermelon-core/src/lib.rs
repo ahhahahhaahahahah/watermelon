@@ -26,4 +26,4 @@ pub use probe::ProbeService;
 pub use progress::ProgressCache;
 pub use scheduler::{Scheduler, SchedulerCommand};
 pub use update_coordinator::UpdateCoordinator;
-pub use updates::UpdateService;
+pub use updates::{clear_restart_marker, read_restart_marker, write_restart_marker, UpdateService};

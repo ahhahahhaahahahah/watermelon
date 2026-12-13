@@ -13,28 +13,15 @@
 
   <Grid RowDefinitions="Auto,Auto,*">
 
-    <!-- The header carries the identity and the only navigation control: the
-         add page is the main screen, and the gear opens settings over it. -->
+    <!-- The only navigation control lives on the left: settings open over the
+         add page and the same button becomes the way back. -->
     <Border Grid.Row="0"
             Background="{DynamicResource Surface}"
             BorderBrush="{DynamicResource Border}"
             BorderThickness="0,0,0,1"
-            Padding="20,12">
-      <Grid ColumnDefinitions="Auto,*,Auto">
-        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10">
-          <Border Width="30" Height="30" CornerRadius="15" Background="{DynamicResource Brand}" ClipToBounds="True">
-            <Grid>
-              <Path Data="M6,7 C9,5 15,5 18,7 C21,9 22,14 20,18 C18,23 12,25 8,23 C4,21 2,16 4,11 C4.7,9.3 5.2,8 6,7 Z"
-                    Fill="#0B3D1E" Opacity="0.25" Stretch="Uniform" Margin="4" />
-              <Path Data="M15,8 L15,18 M12,15 L15,18 L18,15"
-                    Stroke="{DynamicResource OnBrand}" StrokeThickness="2.2"
-                    StrokeLineCap="Round" StrokeJoin="Round" />
-            </Grid>
-          </Border>
-          <TextBlock Text="Watermelon" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center" />
-        </StackPanel>
-
-        <Button Grid.Column="2" Classes="icon" VerticalAlignment="Center"
+            Padding="16,10">
+      <Grid ColumnDefinitions="Auto,*">
+        <Button Grid.Column="0" Classes="icon" VerticalAlignment="Center"
                 Command="{Binding ToggleSettingsCommand}"
                 ToolTip.Tip="{Binding SettingsToggleTip}">
           <Panel Width="18" Height="18">
@@ -91,7 +78,8 @@
     </Grid>
 
     <!-- Only an application update covers the window: a toolchain install keeps
-         running in the background and must not hide the page. -->
+         running in the background and must not hide the page. The same card
+         stays while the new build restores its data after a restart. -->
     <Border Grid.RowSpan="3" IsVisible="{Binding IsUpdatingApplication}"
             Background="{DynamicResource Overlay}">
       <Border Classes="card" Width="420" Padding="24"

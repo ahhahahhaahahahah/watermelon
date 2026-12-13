@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
@@ -92,6 +93,82 @@ public static class WindowsIntegration
         }
     }
 
+    /// <summary>
+    /// Opens a folder in Explorer and brings the window to the foreground.
+    ///
+    /// The shell normally decides the z-order, and a folder opened by another
+    /// process can land behind the application. The window handle of the new
+    /// Explorer window is raised explicitly so the user sees the folder they
+    /// asked for.
+    /// </summary>
+    public static void OpenFolder(string path)
+    {
+        if (!Directory.Exists(path))
+        {
+            Directory.CreateDirectory(path);
+        }
+        var before = new HashSet<IntPtr>(FindExplorerWindows());
+        using var process = Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"")
+        {
+            UseShellExecute = true,
+        });
+        if (process is null)
+        {
+            return;
+        }
+        for (var attempt = 0; attempt < 40; attempt++)
+        {
+            Thread.Sleep(50);
+            foreach (var handle in FindExplorerWindows())
+            {
+                if (before.Contains(handle))
+                {
+                    continue;
+                }
+                if (SetForegroundWindow(handle))
+                {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// <summary>Visible top-level Explorer windows.</summary>
+    private static List<IntPtr> FindExplorerWindows()
+    {
+        var handles = new List<IntPtr>();
+        EnumWindows(
+            (handle, _) =>
+            {
+                if (!IsWindowVisible(handle))
+                {
+                    return true;
+                }
+                var threadId = GetWindowThreadProcessId(handle, out var processId);
+                if (threadId == 0 || processId == 0)
+                {
+                    return true;
+                }
+                try
+                {
+                    using var process = Process.GetProcessById((int)processId);
+                    if (string.Equals(process.ProcessName, "explorer", StringComparison.OrdinalIgnoreCase))
+                    {
+                        handles.Add(handle);
+                    }
+                }
+                catch (ArgumentException)
+                {
+                    // The process ended between the enumeration and the lookup.
+                }
+                return true;
+            },
+            IntPtr.Zero);
+        return handles;
+    }
+
+    private delegate bool EnumWindowsProc(IntPtr handle, IntPtr parameter);
+
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(
         IntPtr hwnd,
@@ -101,4 +178,19 @@ public static class WindowsIntegration
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr parameter);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowVisible(IntPtr handle);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr handle, out uint processId);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(IntPtr handle);
 }

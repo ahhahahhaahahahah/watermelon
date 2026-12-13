@@ -255,10 +255,14 @@ pub async fn check_toolchain(context: &CoreContext) -> ToolchainCheck {
     let record = match context.toolchain_store.active().await {
         Ok(record) => record,
         Err(error) => {
+            context.logger.log(
+                LogEntry::new(LogLevel::Warn, "toolchain", "toolchain check failed")
+                    .field("error", error.to_string()),
+            );
             return ToolchainCheck {
-                error: error.to_string(),
+                error: "toolchain.store".to_string(),
                 ..ToolchainCheck::default()
-            }
+            };
         }
     };
     let Some(record) = record else {
@@ -270,12 +274,21 @@ pub async fn check_toolchain(context: &CoreContext) -> ToolchainCheck {
     let manifest: ToolchainManifest = match serde_json::from_str(&record.manifest_json) {
         Ok(manifest) => manifest,
         Err(error) => {
+            context.logger.log(
+                LogEntry::new(
+                    LogLevel::Warn,
+                    "toolchain",
+                    "toolchain manifest is unreadable",
+                )
+                .field("set_id", record.set_id.clone())
+                .field("error", error.to_string()),
+            );
             return ToolchainCheck {
                 installed: true,
                 set_id: record.set_id,
-                error: error.to_string(),
+                error: "toolchain.manifest_invalid".to_string(),
                 ..ToolchainCheck::default()
-            }
+            };
         }
     };
     match context.toolchain.latest_versions().await {
@@ -289,12 +302,22 @@ pub async fn check_toolchain(context: &CoreContext) -> ToolchainCheck {
                 error: String::new(),
             }
         }
-        Err(error) => ToolchainCheck {
-            installed: true,
-            set_id: record.set_id,
-            error,
-            ..ToolchainCheck::default()
-        },
+        Err(error) => {
+            context.logger.log(
+                LogEntry::new(
+                    LogLevel::Warn,
+                    "toolchain",
+                    "toolchain channels are unavailable",
+                )
+                .field("error", error),
+            );
+            ToolchainCheck {
+                installed: true,
+                set_id: record.set_id,
+                error: "toolchain.check_failed".to_string(),
+                ..ToolchainCheck::default()
+            }
+        }
     }
 }
 

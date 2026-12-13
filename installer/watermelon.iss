@@ -138,11 +138,17 @@ begin
   Result := False;
   Daemon := ExpandConstant('{app}\watermelon-daemon.exe');
   DataDir := ExpandConstant('{localappdata}\Watermelon');
-  ToolchainPage := CreateOutputProgressPage(
-    'Downloading tools',
-    'Watermelon downloads Python, yt-dlp, FFmpeg, Deno and aria2 from their official releases.');
-  ToolchainPage.SetProgress(0, 100);
-  ToolchainPage.Show;
+  // A silent update replaces files in the background while the user keeps
+  // working in the previous window. The progress page belongs to an
+  // interactive run only, so it is created just when a wizard is visible.
+  if not WizardSilent then
+  begin
+    ToolchainPage := CreateOutputProgressPage(
+      'Downloading tools',
+      'Watermelon downloads Python, yt-dlp, FFmpeg, Deno and aria2 from their official releases.');
+    ToolchainPage.SetProgress(0, 100);
+    ToolchainPage.Show;
+  end;
   try
     if ExecAndLogOutput(
       Daemon,
@@ -154,7 +160,8 @@ begin
       @ToolchainLog) then
       Result := ResultCode = 0;
   finally
-    ToolchainPage.Hide;
+    if ToolchainPage <> nil then
+      ToolchainPage.Hide;
   end;
 end;
 

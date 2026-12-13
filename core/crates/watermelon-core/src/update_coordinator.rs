@@ -2,10 +2,15 @@
 //!
 //! One coordinator owns the whole check-and-install pass. The maintenance loop
 //! and the settings button call the same path: a found application update is
-//! downloaded and the installer is launched without asking for confirmation,
-//! and a found toolchain update is installed and activated in place. A single
-//! gate keeps two passes from running at once.
+//! downloaded and verified without asking for confirmation, and a found
+//! toolchain update is installed and activated in place.
+//!
+//! An application update stops the core and leaves the installer to the daemon
+//! entry point. The entry point starts it only after the scheduler, the IPC
+//! server and the database are released, so the installer can replace every
+//! file without fighting a running process.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use tokio::sync::{mpsc, Mutex, OwnedMutexGuard, RwLock};
@@ -17,7 +22,10 @@ use watermelon_toolchain::ProgressSink;
 use crate::context::CoreContext;
 use crate::scheduler::SchedulerCommand;
 use crate::services;
-use crate::updates::{UpdateRelease, UpdateService};
+use crate::updates::{
+    clear_restart_marker, write_restart_marker, RestartOutcome, UpdateFailure, UpdateRelease,
+    UpdateService,
+};
 
 pub struct UpdateCoordinator {
     context: Arc<CoreContext>,
@@ -26,6 +34,8 @@ pub struct UpdateCoordinator {
     updates: UpdateService,
     status: Arc<RwLock<UpdateStatus>>,
     gate: Arc<Mutex<()>>,
+    /// Verified installer waiting for the core to stop.
+    installer: Arc<Mutex<Option<PathBuf>>>,
 }
 
 impl UpdateCoordinator {
@@ -33,6 +43,7 @@ impl UpdateCoordinator {
         context: Arc<CoreContext>,
         scheduler: mpsc::Sender<SchedulerCommand>,
         shutdown: CancellationToken,
+        restart: RestartOutcome,
     ) -> Arc<Self> {
         let updates = UpdateService::new(
             context.http.clone(),
@@ -44,6 +55,8 @@ impl UpdateCoordinator {
                 current_version: env!("CARGO_PKG_VERSION").to_string(),
                 ..UpdateApplication::default()
             },
+            restart_pending: restart.pending,
+            restart_error: restart.error,
             ..UpdateStatus::default()
         };
         Arc::new(Self {
@@ -53,11 +66,24 @@ impl UpdateCoordinator {
             updates,
             status: Arc::new(RwLock::new(initial)),
             gate: Arc::new(Mutex::new(())),
+            installer: Arc::new(Mutex::new(None)),
         })
     }
 
     pub async fn status(&self) -> UpdateStatus {
         self.status.read().await.clone()
+    }
+
+    /// Takes the installer the daemon must start after a clean shutdown.
+    pub async fn take_installer(&self) -> Option<PathBuf> {
+        self.installer.lock().await.take()
+    }
+
+    /// Removes the restart marker after the new build has loaded its data.
+    pub async fn mark_ready(&self) -> UpdateStatus {
+        clear_restart_marker(&self.context.data_dir);
+        self.mutate(|status| status.restart_pending = false).await;
+        self.status().await
     }
 
     /// Starts a check-and-install pass and returns the current status.
@@ -109,40 +135,28 @@ impl UpdateCoordinator {
                         .await
                     {
                         Ok(installer) => {
-                            self.set_state(UpdateState::Restarting).await;
-                            let _ = self.scheduler.send(SchedulerCommand::Shutdown).await;
-                            match std::process::Command::new(&installer)
-                                .arg("/SILENT")
-                                .spawn()
+                            if let Err(failure) =
+                                write_restart_marker(&self.context.data_dir, &release.version)
                             {
-                                Ok(_) => {
-                                    self.context.logger.log(
-                                        LogEntry::new(
-                                            LogLevel::Info,
-                                            "updates",
-                                            "installer started",
-                                        )
-                                        .field("version", release.version.clone()),
-                                    );
-                                    self.context
-                                        .events
-                                        .publish(CoreEvent::ShuttingDown { for_update: true });
-                                    self.shutdown.cancel();
-                                    return self.status().await;
-                                }
-                                Err(error) => {
-                                    self.fail_application(format!(
-                                        "cannot start the installer: {error}"
-                                    ))
-                                    .await;
-                                }
+                                self.fail_application(failure).await;
+                            } else {
+                                // The installer is started by the daemon entry
+                                // point after every resource is released.
+                                *self.installer.lock().await = Some(installer);
+                                self.set_state(UpdateState::Restarting).await;
+                                let _ = self.scheduler.send(SchedulerCommand::Shutdown).await;
+                                self.context
+                                    .events
+                                    .publish(CoreEvent::ShuttingDown { for_update: true });
+                                self.shutdown.cancel();
+                                return self.status().await;
                             }
                         }
-                        Err(error) => self.fail_application(error).await,
+                        Err(failure) => self.fail_application(failure).await,
                     }
                 }
             }
-            Err(error) => self.fail_application(error).await,
+            Err(failure) => self.fail_application(failure).await,
         }
 
         // No restart is pending, so the toolchain can be updated in place.
@@ -173,9 +187,9 @@ impl UpdateCoordinator {
                         .field("error", error.clone()),
                 );
                 self.mutate(|status| {
-                    status.toolchain.error = error.clone();
+                    status.toolchain.error = "toolchain.install".to_string();
                     status.state = UpdateState::Failed;
-                    status.error = error.clone();
+                    status.error = "toolchain.install".to_string();
                 })
                 .await;
             }
@@ -231,15 +245,16 @@ impl UpdateCoordinator {
         .await;
     }
 
-    async fn fail_application(&self, error: String) {
+    async fn fail_application(&self, failure: UpdateFailure) {
         self.context.logger.log(
             LogEntry::new(LogLevel::Warn, "updates", "application update failed")
-                .field("error", error.clone()),
+                .field("code", failure.code)
+                .field("detail", failure.detail),
         );
         self.mutate(|status| {
-            status.application.error = error.clone();
+            status.application.error = failure.code.to_string();
             status.state = UpdateState::Failed;
-            status.error = error.clone();
+            status.error = failure.code.to_string();
         })
         .await;
     }

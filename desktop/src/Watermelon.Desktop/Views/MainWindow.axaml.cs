@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Watermelon.Desktop.ViewModels;
@@ -22,6 +23,24 @@ public partial class MainWindow : Window
                 }
             }
         };
+    }
+
+    /// <summary>
+    /// Handles the back mouse button.
+    ///
+    /// The only navigation the shell has is the settings page over the add
+    /// page, so the back button closes settings and does nothing anywhere else.
+    /// </summary>
+    protected override void OnPointerPressed(PointerPressedEventArgs e)
+    {
+        base.OnPointerPressed(e);
+        var properties = e.GetCurrentPoint(this).Properties;
+        if (!properties.IsXButton1Pressed || DataContext is not MainWindowViewModel viewModel)
+        {
+            return;
+        }
+        viewModel.CloseSettings();
+        e.Handled = true;
     }
 
     /// <summary>

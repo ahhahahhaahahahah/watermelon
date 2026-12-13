@@ -23,6 +23,15 @@ public partial class SettingsView : UserControl
         InitializeComponent();
     }
 
+    /// <summary>Returns to the add page from the settings header.</summary>
+    private void OnBack(object? sender, RoutedEventArgs e)
+    {
+        if (TopLevel.GetTopLevel(this)?.DataContext is MainWindowViewModel viewModel)
+        {
+            viewModel.CloseSettings();
+        }
+    }
+
     /// <summary>
     /// Fills the cookie import field with a file chosen by the user.
     ///
