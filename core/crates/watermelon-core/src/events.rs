@@ -114,6 +114,14 @@ impl EventBus for DomainEventBus {
                     },
                 )),
             }),
+            CoreEvent::UpdateChanged(status) => Some(Event {
+                seq: 0,
+                kind: Some(event::Kind::UpdateChanged(
+                    watermelon_ipc::proto::UpdateChangedEvent {
+                        status: Some(mapping::update_status_to_dto(&status)),
+                    },
+                )),
+            }),
             CoreEvent::Warning(warning) => Some(Event {
                 seq: 0,
                 kind: Some(event::Kind::Warning(watermelon_ipc::proto::WarningEvent {
@@ -121,10 +129,10 @@ impl EventBus for DomainEventBus {
                     message: warning.message,
                 })),
             }),
-            CoreEvent::ShuttingDown => Some(Event {
+            CoreEvent::ShuttingDown { for_update } => Some(Event {
                 seq: 0,
                 kind: Some(event::Kind::ShuttingDown(
-                    watermelon_ipc::proto::ShuttingDownEvent {},
+                    watermelon_ipc::proto::ShuttingDownEvent { for_update },
                 )),
             }),
         };

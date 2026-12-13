@@ -10,8 +10,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use watermelon_domain::default_update_manifest_url;
-use watermelon_ipc::proto::UpdateInfoDto;
-use watermelon_ports::{HttpClient, LogEntry, LogLevel, Logger};
+use watermelon_ports::{DownloadProgress, HttpClient, LogEntry, LogLevel, Logger};
 use watermelon_toolchain::{ManifestSignature, MANIFEST_FORMAT};
 
 const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
@@ -26,6 +25,20 @@ pub struct UpdateManifest {
     pub size: u64,
     #[serde(default)]
     pub notes: String,
+}
+
+/// A verified release description from the compiled channel.
+///
+/// The current version is read from the binary, never from the manifest, so a
+/// manifest cannot claim that an older build is current.
+#[derive(Debug, Clone)]
+pub struct UpdateRelease {
+    pub current_version: String,
+    pub version: String,
+    pub url: String,
+    pub sha256: String,
+    pub notes: String,
+    pub available: bool,
 }
 
 pub struct UpdateService {
@@ -70,13 +83,13 @@ impl UpdateService {
     }
 
     /// Compares versions and reports availability.
-    pub async fn info(&self) -> Result<UpdateInfoDto, String> {
+    pub async fn info(&self) -> Result<UpdateRelease, String> {
         let current = env!("CARGO_PKG_VERSION").to_string();
         let (manifest, _, _) = self.check().await?;
         let available = compare_versions(&manifest.version, &current);
-        Ok(UpdateInfoDto {
+        Ok(UpdateRelease {
             current_version: current,
-            available_version: manifest.version.clone(),
+            version: manifest.version,
             url: manifest.url,
             sha256: manifest.sha256,
             notes: manifest.notes,
@@ -85,7 +98,11 @@ impl UpdateService {
     }
 
     /// Downloads and verifies the installer, then returns its path.
-    pub async fn download(&self, expected_version: &str) -> Result<PathBuf, String> {
+    pub async fn download(
+        &self,
+        expected_version: &str,
+        progress: Option<DownloadProgress>,
+    ) -> Result<PathBuf, String> {
         let (manifest, _, _) = self.check().await?;
         if manifest.version != expected_version {
             return Err(format!(
@@ -99,7 +116,7 @@ impl UpdateService {
         let target = directory.join(format!("Watermelon-{}.exe", manifest.version));
 
         self.http
-            .download_to_file(&manifest.url, &target, MAX_INSTALLER_BYTES, None)
+            .download_to_file(&manifest.url, &target, MAX_INSTALLER_BYTES, progress)
             .await
             .map_err(|error| error.to_string())?;
 

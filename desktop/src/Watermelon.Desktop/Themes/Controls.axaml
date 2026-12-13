@@ -40,6 +40,26 @@
     <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
   </Style>
 
+  <!-- Cookie row actions keep their own press feedback. The row collection is
+       reconciled by id, so the button under the pointer is never recreated and
+       the transition always completes. -->
+  <Style Selector="Button.cookie-action">
+    <Setter Property="Transitions">
+      <Transitions>
+        <DoubleTransition Property="Opacity" Duration="0:0:0.18" />
+      </Transitions>
+    </Setter>
+    <Setter Property="Opacity" Value="1" />
+  </Style>
+
+  <Style Selector="Button.cookie-action:pointerover">
+    <Setter Property="Opacity" Value="0.82" />
+  </Style>
+
+  <Style Selector="Button.cookie-action:pressed">
+    <Setter Property="Opacity" Value="0.62" />
+  </Style>
+
   <Style Selector="Button.nav">
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />

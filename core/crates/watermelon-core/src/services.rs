@@ -1,18 +1,15 @@
 //! Core services used at startup and by the API.
 
 use chrono::Utc;
-use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use watermelon_domain::{
     check_version, Capability, JobState, OutputRoot, OutputRootId, Profile, TaskState,
     ToolchainRecord, VersionCompatibility,
 };
 use watermelon_ports::{CoreEvent, CoreWarning, LogEntry, LogLevel};
-use watermelon_toolchain::{InstallProgress, ProgressSink, ToolchainManifest};
+use watermelon_toolchain::{normalize_package, InstallProgress, ProgressSink, ToolchainManifest};
 
 use crate::context::{CoreContext, ToolchainState};
-use crate::scheduler::SchedulerCommand;
-use crate::updates::UpdateService;
 
 /// Format of the installer readiness marker.
 ///
@@ -23,6 +20,10 @@ use crate::updates::UpdateService;
 const READY_MARKER_VERSION: &str = "2";
 
 /// Creates the default profile and output root when the database is empty.
+///
+/// The active output folder is the one stored in settings. The record list keeps
+/// every folder that ever received artifacts, so a library entry stays
+/// addressable after the user selects another folder.
 pub async fn ensure_defaults(context: &CoreContext) -> Result<(), String> {
     let settings = context
         .reload_settings()
@@ -49,7 +50,7 @@ pub async fn ensure_defaults(context: &CoreContext) -> Result<(), String> {
         .list()
         .await
         .map_err(|error| error.to_string())?;
-    if roots.is_empty() {
+    let root = if roots.is_empty() {
         let path = watermelon_infrastructure::paths::default_output_root();
         std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
         let root = OutputRoot {
@@ -62,9 +63,17 @@ pub async fn ensure_defaults(context: &CoreContext) -> Result<(), String> {
             .upsert(&root)
             .await
             .map_err(|error| error.to_string())?;
+        root
+    } else {
+        settings
+            .output_root
+            .and_then(|id| roots.iter().find(|root| root.id == id).cloned())
+            .unwrap_or_else(|| roots[0].clone())
+    };
 
-        let mut updated = settings.clone();
-        updated.default_output_root = Some(root.id);
+    if settings.output_root != Some(root.id) {
+        let mut updated = settings;
+        updated.output_root = Some(root.id);
         context
             .settings
             .save(&updated)
@@ -231,6 +240,73 @@ pub async fn load_active_toolchain(
     Ok(Some(state))
 }
 
+/// Result of comparing the active toolchain with the upstream channels.
+#[derive(Debug, Clone, Default)]
+pub struct ToolchainCheck {
+    pub installed: bool,
+    pub update_available: bool,
+    pub changed_components: Vec<String>,
+    pub set_id: String,
+    pub error: String,
+}
+
+/// Compares the active set with the live channels without downloading anything.
+pub async fn check_toolchain(context: &CoreContext) -> ToolchainCheck {
+    let record = match context.toolchain_store.active().await {
+        Ok(record) => record,
+        Err(error) => {
+            return ToolchainCheck {
+                error: error.to_string(),
+                ..ToolchainCheck::default()
+            }
+        }
+    };
+    let Some(record) = record else {
+        return ToolchainCheck {
+            update_available: true,
+            ..ToolchainCheck::default()
+        };
+    };
+    let manifest: ToolchainManifest = match serde_json::from_str(&record.manifest_json) {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            return ToolchainCheck {
+                installed: true,
+                set_id: record.set_id,
+                error: error.to_string(),
+                ..ToolchainCheck::default()
+            }
+        }
+    };
+    match context.toolchain.latest_versions().await {
+        Ok(latest) => {
+            let changed = latest.changes(&manifest);
+            ToolchainCheck {
+                installed: true,
+                update_available: !changed.is_empty(),
+                changed_components: changed,
+                set_id: record.set_id,
+                error: String::new(),
+            }
+        }
+        Err(error) => ToolchainCheck {
+            installed: true,
+            set_id: record.set_id,
+            error,
+            ..ToolchainCheck::default()
+        },
+    }
+}
+
+/// Result of one install pass.
+pub struct ToolchainInstallOutcome {
+    pub record: ToolchainRecord,
+    /// True when a new set was downloaded and activated.
+    pub installed: bool,
+    /// Components whose version differs from the previously active set.
+    pub changed_components: Vec<String>,
+}
+
 /// Resolves the newest toolchain, installs it and activates it.
 ///
 /// A set that already matches every upstream version is activated without
@@ -239,22 +315,32 @@ pub async fn load_active_toolchain(
 pub async fn install_toolchain(
     context: &CoreContext,
     progress: ProgressSink,
-) -> Result<ToolchainRecord, String> {
+    cancel: CancellationToken,
+) -> Result<ToolchainInstallOutcome, String> {
     let _guard = context
         .toolchain_install
         .try_lock()
         .map_err(|_| "toolchain.install_in_progress".to_string())?;
 
-    if let Ok(Some(record)) = context.toolchain_store.active().await {
-        if let Ok(manifest) = serde_json::from_str::<ToolchainManifest>(&record.manifest_json) {
+    let active = context.toolchain_store.active().await.ok().flatten();
+    let active_manifest = active
+        .as_ref()
+        .and_then(|record| serde_json::from_str::<ToolchainManifest>(&record.manifest_json).ok());
+
+    if let Some(record) = &active {
+        if let Some(manifest) = &active_manifest {
             match context.toolchain.latest_versions().await {
-                Ok(latest) if latest.differs(&manifest).is_empty() => {
+                Ok(latest) if latest.changes(manifest).is_empty() => {
                     progress(InstallProgress::HealthChecking);
-                    let activated = activate_record(context, record).await?;
+                    let activated = activate_record(context, record.clone()).await?;
                     progress(InstallProgress::Completed {
                         set_id: activated.set_id.clone(),
                     });
-                    return Ok(activated);
+                    return Ok(ToolchainInstallOutcome {
+                        record: activated,
+                        installed: false,
+                        changed_components: Vec::new(),
+                    });
                 }
                 Ok(_) => {}
                 Err(error) => {
@@ -270,17 +356,20 @@ pub async fn install_toolchain(
                         .field("error", error),
                     );
                     progress(InstallProgress::HealthChecking);
-                    let activated = activate_record(context, record).await?;
+                    let activated = activate_record(context, record.clone()).await?;
                     progress(InstallProgress::Completed {
                         set_id: activated.set_id.clone(),
                     });
-                    return Ok(activated);
+                    return Ok(ToolchainInstallOutcome {
+                        record: activated,
+                        installed: false,
+                        changed_components: Vec::new(),
+                    });
                 }
             }
         }
     }
 
-    let cancel = tokio_util::sync::CancellationToken::new();
     let resolved = match context
         .toolchain
         .resolve_latest(cancel.clone(), progress.clone())
@@ -303,12 +392,19 @@ pub async fn install_toolchain(
         .find(|record| record.set_id == set_id)
     {
         let _ = std::fs::remove_dir_all(context.toolchain.layout().work_dir());
+        let changed = serde_json::from_str::<ToolchainManifest>(&record.manifest_json)
+            .map(|manifest| changed_components(active_manifest.as_ref(), &manifest))
+            .unwrap_or_default();
         progress(InstallProgress::HealthChecking);
         let activated = activate_record(context, record).await?;
         progress(InstallProgress::Completed {
             set_id: activated.set_id.clone(),
         });
-        return Ok(activated);
+        return Ok(ToolchainInstallOutcome {
+            record: activated,
+            installed: false,
+            changed_components: changed,
+        });
     }
 
     let compatibility = toolchain_compatibility(context, &resolved.manifest);
@@ -317,6 +413,7 @@ pub async fn install_toolchain(
         return Err(error);
     }
 
+    let changed = changed_components(active_manifest.as_ref(), &resolved.manifest);
     let installed = context
         .toolchain
         .install_resolved(resolved, cancel, progress.clone())
@@ -355,7 +452,11 @@ pub async fn install_toolchain(
         set_id: installed.record.set_id.clone(),
     });
 
-    Ok(installed.record)
+    Ok(ToolchainInstallOutcome {
+        record: installed.record,
+        installed: true,
+        changed_components: changed,
+    })
 }
 
 /// Activates an already installed set after verifying its health.
@@ -475,39 +576,6 @@ pub async fn toolchain_state_for(
         capabilities,
         paths,
     })
-}
-
-/// Installs a newer application release and stops the core.
-///
-/// The installer is downloaded and verified before the scheduler is asked to
-/// stop, so a network failure never interrupts active downloads. Returns `true`
-/// when the installer was started and the core is shutting down.
-pub async fn apply_application_update(
-    context: &CoreContext,
-    scheduler: &mpsc::Sender<SchedulerCommand>,
-    shutdown: &CancellationToken,
-) -> Result<bool, String> {
-    let updates = UpdateService::new(
-        context.http.clone(),
-        context.logger.clone(),
-        context.data_dir.clone(),
-    );
-    let info = updates.info().await?;
-    if !info.available {
-        return Ok(false);
-    }
-    let installer = updates.download(&info.available_version).await?;
-    let _ = scheduler.send(SchedulerCommand::Shutdown).await;
-    std::process::Command::new(&installer)
-        .arg("/SILENT")
-        .spawn()
-        .map_err(|error| format!("cannot start the installer: {error}"))?;
-    context.logger.log(
-        LogEntry::new(LogLevel::Info, "updates", "installer started")
-            .field("version", info.available_version),
-    );
-    shutdown.cancel();
-    Ok(true)
 }
 
 /// Converts an installation step into a core event.
@@ -687,4 +755,43 @@ pub async fn active_jobs(context: &CoreContext) -> u64 {
                 .count() as u64
         })
         .unwrap_or(0)
+}
+
+/// Component ids whose version differs between two manifests.
+fn changed_components(
+    previous: Option<&ToolchainManifest>,
+    next: &ToolchainManifest,
+) -> Vec<String> {
+    let mut changed = Vec::new();
+    for component in &next.components {
+        let same = previous
+            .and_then(|manifest| {
+                manifest
+                    .components
+                    .iter()
+                    .find(|value| value.id == component.id)
+            })
+            .map(|value| value.version == component.version)
+            .unwrap_or(false);
+        if !same {
+            changed.push(component.id.clone());
+        }
+    }
+    for package in &next.python_packages {
+        let same = previous
+            .and_then(|manifest| {
+                manifest
+                    .python_packages
+                    .iter()
+                    .find(|value| normalize_package(&value.id) == normalize_package(&package.id))
+            })
+            .map(|value| value.version == package.version)
+            .unwrap_or(false);
+        if !same {
+            changed.push(package.id.clone());
+        }
+    }
+    changed.sort();
+    changed.dedup();
+    changed
 }

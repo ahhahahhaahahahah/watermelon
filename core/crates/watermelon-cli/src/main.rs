@@ -13,9 +13,10 @@ use watermelon_ipc::proto::{
     event, probe_event_dto, probe_run_request, request, CookieJarIdRequest, CookiesCollectRequest,
     CookiesImportRequest, DiagnosticsExportRequest, DownloadOptionsDto, EmptyResponse,
     JobListRequest, LibraryRecentRequest, LogsTailRequest, NetworkProxyDto, NetworkTestRequest,
-    ProbeRunRequest, Request, Response, SearchSourceDto, SettingsGetRequest, SettingsPatchRequest,
-    SystemInfoRequest, TaskListRequest, ToolsActivateRequest, ToolsCheckRequest,
-    ToolsInstallRequest, ToolsListRequest, UpdateCheckRequest,
+    OutputRootGetRequest, OutputRootSetRequest, ProbeRunRequest, QuickDownloadRequest, Request,
+    Response, SearchSourceDto, SettingsGetRequest, SettingsPatchRequest, SystemInfoRequest,
+    TaskListRequest, ToolsActivateRequest, ToolsCheckRequest, ToolsInstallRequest,
+    ToolsListRequest, UpdateStatusRequest, UpdatesRunRequest,
 };
 
 #[derive(Parser, Debug)]
@@ -65,6 +66,20 @@ enum Command {
         #[arg(long, default_value = "best")]
         quality: String,
     },
+    /// Downloads a URL with the default quality through the core.
+    Download {
+        url: String,
+        /// Reuses the idempotency key of a previous request.
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    /// Prints the active output folder.
+    Output,
+    /// Selects the active output folder.
+    OutputSet {
+        #[arg(long)]
+        path: String,
+    },
     /// Prints the tail of the log.
     Logs {
         #[arg(long, default_value_t = 100)]
@@ -75,22 +90,16 @@ enum Command {
     /// Updates individual settings.
     SettingsSet {
         #[arg(long)]
-        max_concurrent: Option<u32>,
-        #[arg(long)]
-        max_per_host: Option<u32>,
-        #[arg(long)]
-        materialize_window: Option<u32>,
-        #[arg(long)]
-        probe_max_items: Option<u32>,
-        #[arg(long)]
         theme: Option<String>,
         #[arg(long)]
         language: Option<String>,
         #[arg(long)]
         autostart: Option<bool>,
     },
-    /// Checks the release channel for a newer application version.
+    /// Prints the current update status.
     UpdateCheck,
+    /// Checks for updates and installs everything that is found.
+    Update,
     /// Prints the diagnostics payload.
     Diagnostics,
     /// Lists installed toolchain sets.
@@ -256,6 +265,47 @@ async fn run(arguments: Arguments) -> Result<(), String> {
             .await?;
             render(response)?;
         }
+        Command::Download { url, request_id } => {
+            let mut events = client.subscribe();
+            let response = call(
+                &client,
+                Request {
+                    kind: Some(request::Kind::QuickDownload(QuickDownloadRequest {
+                        request_id: request_id.unwrap_or_else(uuid_like),
+                        url,
+                    })),
+                },
+            )
+            .await?;
+            let existing_job = match &response.kind {
+                Some(watermelon_ipc::proto::response::Kind::QuickDownload(started)) => {
+                    !started.job_id.is_empty()
+                }
+                _ => false,
+            };
+            render(response)?;
+            if !existing_job {
+                wait_quick_job(&mut events).await?;
+            }
+        }
+        Command::Output => render(
+            call(
+                &client,
+                Request {
+                    kind: Some(request::Kind::OutputRootGet(OutputRootGetRequest {})),
+                },
+            )
+            .await?,
+        )?,
+        Command::OutputSet { path } => render(
+            call(
+                &client,
+                Request {
+                    kind: Some(request::Kind::OutputRootSet(OutputRootSetRequest { path })),
+                },
+            )
+            .await?,
+        )?,
         Command::Logs { lines } => render(
             call(
                 &client,
@@ -275,19 +325,11 @@ async fn run(arguments: Arguments) -> Result<(), String> {
             .await?,
         )?,
         Command::SettingsSet {
-            max_concurrent,
-            max_per_host,
-            materialize_window,
-            probe_max_items,
             theme,
             language,
             autostart,
         } => {
             let patch = watermelon_ipc::proto::SettingsPatch {
-                max_concurrent_tasks: max_concurrent,
-                max_per_host,
-                materialize_window,
-                probe_max_items,
                 autostart,
                 theme,
                 language,
@@ -311,11 +353,31 @@ async fn run(arguments: Arguments) -> Result<(), String> {
             call(
                 &client,
                 Request {
-                    kind: Some(request::Kind::UpdateCheck(UpdateCheckRequest {})),
+                    kind: Some(request::Kind::UpdateStatus(UpdateStatusRequest {})),
                 },
             )
             .await?,
         )?,
+        Command::Update => {
+            let mut events = client.subscribe();
+            let response = call(
+                &client,
+                Request {
+                    kind: Some(request::Kind::UpdatesRun(UpdatesRunRequest {})),
+                },
+            )
+            .await?;
+            let terminal = match &response.kind {
+                Some(watermelon_ipc::proto::response::Kind::UpdateStatus(status)) => {
+                    matches!(status.state.as_str(), "completed" | "failed" | "restarting")
+                }
+                _ => false,
+            };
+            render(response)?;
+            if !terminal {
+                wait_updates(&mut events).await?;
+            }
+        }
         Command::Diagnostics => render(
             call(
                 &client,
@@ -463,7 +525,6 @@ async fn run(arguments: Arguments) -> Result<(), String> {
             network.proxy = Some(proxy_dto);
             if disable_cookies {
                 network.cookie_mode = "disabled".to_string();
-                network.cookie_jar_id = String::new();
             } else if !cookie_jar.is_empty() {
                 network.cookie_mode = "jar".to_string();
                 network.cookie_jar_id = cookie_jar;
@@ -592,6 +653,88 @@ fn download_options(quality: Quality) -> DownloadOptionsDto {
     }
 }
 
+/// Waits for the job a quick download creates.
+///
+/// The core probes the URL and creates the job itself, so the first job change
+/// after the request is the result of that request.
+async fn wait_quick_job(
+    events: &mut tokio::sync::broadcast::Receiver<watermelon_ipc::proto::Event>,
+) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err("download timed out".to_string());
+        }
+        match tokio::time::timeout(remaining, events.recv()).await {
+            Ok(Ok(event)) => match event.kind {
+                Some(event::Kind::JobChanged(change)) => {
+                    if let Some(job) = change.job {
+                        println!("{}  {}  {}", job.id, job.state, job.title);
+                        return Ok(());
+                    }
+                }
+                Some(event::Kind::Warning(warning)) => {
+                    return Err(format!("{}: {}", warning.code, warning.message));
+                }
+                _ => {}
+            },
+            Ok(Err(_)) => return Err("event stream closed".to_string()),
+            Err(_) => return Err("download timed out".to_string()),
+        }
+    }
+}
+
+/// Prints update transitions until the pass reaches a terminal state.
+async fn wait_updates(
+    events: &mut tokio::sync::broadcast::Receiver<watermelon_ipc::proto::Event>,
+) -> Result<(), String> {
+    loop {
+        match events.recv().await {
+            Ok(event) => match event.kind {
+                Some(event::Kind::UpdateChanged(update)) => {
+                    if let Some(status) = update.status {
+                        println!("{}", describe_update(&status));
+                        if matches!(status.state.as_str(), "completed" | "failed" | "restarting") {
+                            return Ok(());
+                        }
+                    }
+                }
+                Some(event::Kind::ShuttingDown(shutdown)) if shutdown.for_update => {
+                    println!("restarting for update");
+                    return Ok(());
+                }
+                _ => {}
+            },
+            Err(_) => return Err("event stream closed".to_string()),
+        }
+    }
+}
+
+fn describe_update(status: &watermelon_ipc::proto::UpdateStatusDto) -> String {
+    let mut line = format!("state {}", status.state);
+    if let Some(application) = &status.application {
+        if application.update_available {
+            line.push_str(&format!(
+                " application {} -> {}",
+                application.current_version, application.available_version
+            ));
+        }
+    }
+    if let Some(toolchain) = &status.toolchain {
+        if toolchain.update_available {
+            line.push_str(&format!(
+                " toolchain {}",
+                toolchain.changed_components.join(",")
+            ));
+        }
+    }
+    if !status.error.is_empty() {
+        line.push_str(&format!(" error {}", status.error));
+    }
+    line
+}
+
 async fn wait_probe(client: &IpcClient, probe_id: &str) -> Result<(), String> {
     let mut events = client.subscribe();
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
@@ -697,10 +840,6 @@ fn render(response: Response) -> Result<(), String> {
             Ok(())
         }
         Some(watermelon_ipc::proto::response::Kind::Settings(settings)) => {
-            println!("max_concurrent_tasks {}", settings.max_concurrent_tasks);
-            println!("max_per_host         {}", settings.max_per_host);
-            println!("materialize_window   {}", settings.materialize_window);
-            println!("probe_max_items      {}", settings.probe_max_items);
             println!("theme                {}", settings.theme);
             println!("language             {}", settings.language);
             println!("autostart            {}", settings.autostart);
@@ -755,14 +894,52 @@ fn render(response: Response) -> Result<(), String> {
             }
             Ok(())
         }
-        Some(watermelon_ipc::proto::response::Kind::UpdateInfo(info)) => {
-            println!("current   {}", info.current_version);
-            println!("available {}", info.available_version);
-            println!("update    {}", info.available);
+        Some(watermelon_ipc::proto::response::Kind::UpdateStatus(status)) => {
+            println!("state     {}", status.state);
+            if let Some(application) = &status.application {
+                println!("current   {}", application.current_version);
+                println!("available {}", application.available_version);
+                println!("update    {}", application.update_available);
+                if !application.error.is_empty() {
+                    println!("app error {}", application.error);
+                }
+            }
+            if let Some(toolchain) = &status.toolchain {
+                println!(
+                    "tools     {}",
+                    if toolchain.installed {
+                        "installed"
+                    } else {
+                        "missing"
+                    }
+                );
+                println!("tools upd {}", toolchain.update_available);
+                if !toolchain.changed_components.is_empty() {
+                    println!("changed   {}", toolchain.changed_components.join(","));
+                }
+                if !toolchain.error.is_empty() {
+                    println!("tools err {}", toolchain.error);
+                }
+            }
+            if !status.error.is_empty() {
+                println!("error     {}", status.error);
+            }
             Ok(())
         }
         Some(watermelon_ipc::proto::response::Kind::Diagnostics(payload)) => {
             println!("{}", payload.payload);
+            Ok(())
+        }
+        Some(watermelon_ipc::proto::response::Kind::OutputRoot(root)) => {
+            println!("{}  {}", root.id, root.path);
+            Ok(())
+        }
+        Some(watermelon_ipc::proto::response::Kind::QuickDownload(started)) => {
+            if started.job_id.is_empty() {
+                println!("probe {}", started.probe_id);
+            } else {
+                println!("job {}", started.job_id);
+            }
             Ok(())
         }
         Some(watermelon_ipc::proto::response::Kind::Tools(list)) => {

@@ -88,14 +88,14 @@ pub fn base_args(context: &EngineContext) -> Vec<String> {
     args
 }
 
-/// Maximum number of items a probe may resolve.
+/// Item limit a probe receives from its source.
 ///
-/// A search carries its own limit; a URL probe is bounded by the settings
-/// limit. The smaller value wins so a search cannot exceed the global cap.
-fn probe_limit(request: &ProbeRequest) -> u32 {
+/// Only a search carries a limit, because the limit is part of the query
+/// expression. A URL probe resolves the whole source.
+fn stream_limit(request: &ProbeRequest) -> Option<u32> {
     match &request.source {
-        JobSource::Url { .. } => request.max_items,
-        JobSource::Search { limit, .. } => (*limit).min(request.max_items),
+        JobSource::Url { .. } => None,
+        JobSource::Search { limit, .. } => Some(*limit),
     }
 }
 
@@ -117,8 +117,10 @@ pub fn probe_stream_args(context: &EngineContext, request: &ProbeRequest) -> Vec
     args.push("--dump-json".to_string());
     args.push("--flat-playlist".to_string());
     args.push("--skip-download".to_string());
-    args.push("--playlist-end".to_string());
-    args.push(probe_limit(request).to_string());
+    if let Some(limit) = stream_limit(request) {
+        args.push("--playlist-end".to_string());
+        args.push(limit.to_string());
+    }
     args.push(source_target(&request.source));
     args
 }

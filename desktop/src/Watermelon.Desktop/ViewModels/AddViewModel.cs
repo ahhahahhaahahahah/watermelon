@@ -11,24 +11,26 @@ using Watermelon.Ipc.V1;
 namespace Watermelon.Desktop.ViewModels;
 
 /// <summary>
-/// Add page: inspect a URL or a search query, choose items and quality, create
-/// a job.
+/// Add page: quick download of the whole source or an explicit configuration
+/// with item and quality selection.
 ///
-/// Probing is asynchronous and streams results as events. The page keeps the
-/// probe id and never resends the manifest.
+/// A quick download is one core request; the core probes the URL and creates the
+/// job itself. The configuration path keeps the probe id and never resends the
+/// manifest. Only a probe started by this page can fill the item list.
 ///
-/// The quality list is derived from the selected items. A height is offered
-/// only when every selected item reports it, so one choice can never be
-/// unavailable for an item of a mixed selection. The shared set is maintained
-/// incrementally while a probe streams: a large playlist must not rescan every
-/// row for every arriving item. A flat playlist entry or a search result
-/// carries no format metadata, so those offer the abstract <c>best</c> choice.
+/// The quality list is derived from the selected items. A height is offered only
+/// when every selected item reports it, so one choice can never be unavailable
+/// for an item of a mixed selection. The shared set is maintained incrementally
+/// while a probe streams: a large playlist must not rescan every row for every
+/// arriving item. A flat playlist entry carries no format metadata, so those
+/// offer the abstract <c>best</c> choice.
 /// </summary>
-public sealed partial class AddViewModel : ViewModelBase
+public sealed partial class AddViewModel : ViewModelBase, IDisposable
 {
     private readonly CoreHostService _host;
     private string _probeId = string.Empty;
     private string _requestId = Guid.NewGuid().ToString("N");
+    private string _quickRequestId = string.Empty;
 
     /// <summary>Heights shared by the selected items, highest first.</summary>
     private List<uint> _commonHeights = new();
@@ -46,19 +48,16 @@ public sealed partial class AddViewModel : ViewModelBase
     private string _url = string.Empty;
 
     [ObservableProperty]
-    private bool _searchMode;
-
-    [ObservableProperty]
-    private string _searchQuery = string.Empty;
-
-    [ObservableProperty]
-    private uint _searchLimit = 10;
-
-    [ObservableProperty]
     private bool _isInspecting;
 
     [ObservableProperty]
     private bool _isCreating;
+
+    [ObservableProperty]
+    private bool _isQuickStarting;
+
+    [ObservableProperty]
+    private bool _isAdvanced;
 
     [ObservableProperty]
     private string _title = string.Empty;
@@ -81,7 +80,11 @@ public sealed partial class AddViewModel : ViewModelBase
     public AddViewModel(CoreHostService host)
     {
         _host = host;
+        Downloads = new DownloadsViewModel(host);
+        Downloads.PropertyChanged += OnDownloadsPropertyChanged;
     }
+
+    public DownloadsViewModel Downloads { get; }
 
     public ObservableCollection<ProbeItemRow> Items { get; } = new();
 
@@ -90,53 +93,117 @@ public sealed partial class AddViewModel : ViewModelBase
 
     public string[] AudioFormats { get; } = { "mp3", "m4a", "opus", "flac", "wav" };
 
-    public bool UrlMode
-    {
-        get => !SearchMode;
-        set => SearchMode = !value;
-    }
+    /// <summary>True when the source produced more than one item to choose from.</summary>
+    public bool ShowItems => IsAdvanced && Items.Count > 1;
 
-    public bool CanCreate => Items.Any(item => item.IsSelected) && !IsCreating;
+    /// <summary>True after the user asked for explicit download options.</summary>
+    public bool ShowQuality => IsAdvanced;
+
+    public bool CanCreate =>
+        IsAdvanced && Items.Any(item => item.IsSelected) && !IsCreating && !string.IsNullOrEmpty(_probeId);
 
     /// <summary>True when the selection exposes no concrete heights.</summary>
-    public bool ShowQualityHint => QualityOptions.Count <= 1 && !AudioOnly;
+    public bool ShowQualityHint => ShowQuality && QualityOptions.Count <= 1 && !AudioOnly;
 
-    partial void OnSearchModeChanged(bool value)
+    /// <summary>True while the composer is the only content on the page.</summary>
+    public bool IsComposerCentered =>
+        !IsAdvanced
+        && !IsQuickStarting
+        && string.IsNullOrEmpty(Status)
+        && Items.Count == 0
+        && !Downloads.HasJobs;
+
+    public async Task LoadAsync(CancellationToken cancellationToken)
     {
-        OnPropertyChanged(nameof(UrlMode));
+        await Downloads.LoadAsync(cancellationToken);
+        OnPropertyChanged(nameof(IsComposerCentered));
     }
 
-    partial void OnAudioOnlyChanged(bool value)
+    partial void OnIsAdvancedChanged(bool value)
     {
+        OnPropertyChanged(nameof(ShowItems));
+        OnPropertyChanged(nameof(ShowQuality));
         OnPropertyChanged(nameof(ShowQualityHint));
+        OnPropertyChanged(nameof(CanCreate));
+        OnPropertyChanged(nameof(IsComposerCentered));
     }
 
+    partial void OnIsQuickStartingChanged(bool value) => OnPropertyChanged(nameof(IsComposerCentered));
+
+    partial void OnAudioOnlyChanged(bool value) => OnPropertyChanged(nameof(ShowQualityHint));
+
+    partial void OnStatusChanged(string value) => OnPropertyChanged(nameof(IsComposerCentered));
+
+    /// <summary>
+    /// Downloads the whole source with the default quality.
+    ///
+    /// The client sends one request; probing and job creation happen in the
+    /// core, and the resulting job arrives as a normal event.
+    /// </summary>
     [RelayCommand]
-    private async Task InspectAsync()
+    private async Task QuickDownloadAsync()
+    {
+        if (IsQuickStarting)
+        {
+            return;
+        }
+        var url = Url.Trim();
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            return;
+        }
+        IsQuickStarting = true;
+        Error = string.Empty;
+        Status = Localizer.Instance["add.preparing"];
+        try
+        {
+            if (string.IsNullOrEmpty(_quickRequestId))
+            {
+                _quickRequestId = Guid.NewGuid().ToString("N");
+            }
+            var response = await _host.CallAsync(
+                Requests.QuickDownload(_quickRequestId, url),
+                CancellationToken.None);
+            Responses.EnsureSuccess(response);
+            _quickRequestId = string.Empty;
+            Url = string.Empty;
+            Status = Localizer.Instance["add.queued"];
+        }
+        catch (Exception error)
+        {
+            Error = error.Message;
+            Status = string.Empty;
+        }
+        finally
+        {
+            IsQuickStarting = false;
+        }
+    }
+    /// <summary>Starts an explicit inspection and reveals the option cards.</summary>
+    [RelayCommand]
+    private async Task ConfigureAsync()
     {
         if (IsInspecting)
         {
             return;
         }
-        var query = SearchMode ? SearchQuery.Trim() : Url.Trim();
-        if (string.IsNullOrWhiteSpace(query))
+        var url = Url.Trim();
+        if (string.IsNullOrWhiteSpace(url))
         {
             return;
         }
+        IsAdvanced = true;
         IsInspecting = true;
         Error = string.Empty;
         Status = Localizer.Instance["add.inspecting"];
         ResetItems();
         _probeId = string.Empty;
         _requestId = Guid.NewGuid().ToString("N");
-
         try
         {
-            var options = BuildOptions();
-            var request = SearchMode
-                ? Requests.Search(query, Math.Clamp(SearchLimit, 1u, 200u), options)
-                : Requests.Probe(query, options);
-            var response = await _host.CallAsync(request, CancellationToken.None);
+            var response = await _host.CallAsync(
+                Requests.Probe(url, BuildOptions()),
+                CancellationToken.None);
             Responses.EnsureSuccess(response);
             if (response.KindCase == Response.KindOneofCase.ProbeStarted)
             {
@@ -166,21 +233,16 @@ public sealed partial class AddViewModel : ViewModelBase
         {
             var selection = Items.Where(item => item.IsSelected).Select(item => item.Index);
             var response = await _host.CallAsync(
-                Requests.CreateJob(
-                    _requestId,
-                    _probeId,
-                    selection,
-                    string.Empty,
-                    BuildOptions(),
-                    Title),
+                Requests.CreateJob(_requestId, _probeId, selection, string.Empty, BuildOptions(), Title),
                 CancellationToken.None);
             Responses.EnsureSuccess(response);
             Status = Localizer.Instance["add.created"];
             ResetItems();
             Url = string.Empty;
-            SearchQuery = string.Empty;
             Title = string.Empty;
             _probeId = string.Empty;
+            _requestId = Guid.NewGuid().ToString("N");
+            IsAdvanced = false;
         }
         catch (Exception error)
         {
@@ -235,6 +297,8 @@ public sealed partial class AddViewModel : ViewModelBase
         _commonContributors = 0;
         ApplyQualityOptions();
         OnPropertyChanged(nameof(CanCreate));
+        OnPropertyChanged(nameof(ShowItems));
+        OnPropertyChanged(nameof(IsComposerCentered));
     }
 
     private void OnItemPropertyChanged(object? sender, PropertyChangedEventArgs args)
@@ -333,17 +397,21 @@ public sealed partial class AddViewModel : ViewModelBase
         };
     }
 
+    /// <summary>Routes job and task events to the downloads section.</summary>
     public void HandleEvent(Event value)
     {
         if (value.KindCase != Event.KindOneofCase.Probe)
         {
+            Downloads.HandleEvent(value);
             return;
         }
+
         var probe = value.Probe;
-        if (!string.IsNullOrEmpty(_probeId) && probe.ProbeId != _probeId)
+        if (string.IsNullOrEmpty(_probeId) || probe.ProbeId != _probeId)
         {
             return;
         }
+
         switch (probe.KindCase)
         {
             case ProbeEventDto.KindOneofCase.Item:
@@ -359,6 +427,8 @@ public sealed partial class AddViewModel : ViewModelBase
                     }
                     ApplyQualityOptions();
                     OnPropertyChanged(nameof(CanCreate));
+                    OnPropertyChanged(nameof(ShowItems));
+                    OnPropertyChanged(nameof(IsComposerCentered));
                 }
                 Status = $"{Items.Count} / {(probe.Item.HasTotalHint ? probe.Item.TotalHint : 0)}";
                 break;
@@ -375,5 +445,24 @@ public sealed partial class AddViewModel : ViewModelBase
                 OnPropertyChanged(nameof(CanCreate));
                 break;
         }
+    }
+
+    public override void RefreshLocalization()
+    {
+        Downloads.RefreshLocalization();
+        base.RefreshLocalization();
+    }
+
+    private void OnDownloadsPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(DownloadsViewModel.HasJobs))
+        {
+            OnPropertyChanged(nameof(IsComposerCentered));
+        }
+    }
+
+    public void Dispose()
+    {
+        Downloads.PropertyChanged -= OnDownloadsPropertyChanged;
     }
 }

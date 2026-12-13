@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use watermelon_application::Finalizer;
 use watermelon_core::{
     api::ApiService, context::CoreContext, events::DomainEventBus, maintenance, services,
-    EngineRegistry, NetworkService, ProbeService, ProgressCache, Scheduler, UpdateService,
+    EngineRegistry, NetworkService, ProbeService, ProgressCache, Scheduler, UpdateCoordinator,
 };
 use watermelon_domain::EngineId;
 use watermelon_engine_fake::FakeEngine;
@@ -26,7 +26,7 @@ use watermelon_ipc::{pipe_name, CoreEventBus, IpcServer};
 use watermelon_platform::{
     version_string, DpapiCookieVault, InstanceLock, TemporaryCookieFiles, WindowsProcessRunner,
 };
-use watermelon_ports::{EventBus, Logger, SettingsStore};
+use watermelon_ports::{Logger, SettingsStore};
 use watermelon_toolchain::{InstallProgress, ProgressSink, ToolchainManager};
 
 #[derive(Parser, Debug)]
@@ -173,7 +173,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
 
     if arguments.install_toolchain {
         let sink: ProgressSink = Arc::new(print_install_progress);
-        services::install_toolchain(&context, sink)
+        services::install_toolchain(&context, sink, CancellationToken::new())
             .await
             .map_err(|error| format!("toolchain install failed: {error}"))?;
         return Ok(());
@@ -184,14 +184,14 @@ async fn run(arguments: Arguments) -> Result<(), String> {
     let scheduler_tx = scheduler.sender();
 
     let probes = Arc::new(ProbeService::new(context.clone()));
-    let updates = Arc::new(UpdateService::new(http, logger.clone(), data_dir.clone()));
+    let updates = UpdateCoordinator::new(context.clone(), scheduler_tx.clone(), cancel.clone());
 
     let api = Arc::new(ApiService::new(
         context.clone(),
         scheduler_tx.clone(),
         probes.clone(),
         ipc_bus.clone(),
-        updates,
+        updates.clone(),
         cancel.clone(),
     ));
 
@@ -225,7 +225,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
     let scheduler_task = tokio::spawn(async move { scheduler.run().await });
 
     if !arguments.simulate {
-        maintenance::spawn(context.clone(), scheduler_tx, cancel.clone());
+        maintenance::spawn(cancel.clone(), updates.clone());
     }
 
     tokio::select! {
@@ -249,7 +249,6 @@ async fn run(arguments: Arguments) -> Result<(), String> {
     cancel.cancel();
     let _ = tokio::time::timeout(std::time::Duration::from_secs(20), scheduler_task).await;
 
-    domain_bus.publish(watermelon_ports::CoreEvent::ShuttingDown);
     logger.log(watermelon_ports::LogEntry::new(
         watermelon_ports::LogLevel::Info,
         "daemon",

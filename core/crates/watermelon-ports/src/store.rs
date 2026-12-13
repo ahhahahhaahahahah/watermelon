@@ -68,7 +68,9 @@ pub trait TaskStore: Send + Sync {
         limit: u32,
     ) -> Result<Vec<Task>, StoreError>;
     async fn recent_tasks(&self, limit: u32) -> Result<Vec<Task>, StoreError>;
-    async fn next_pending(&self, limit: u32) -> Result<Vec<Task>, StoreError>;
+    /// Returns every pending task in creation order. The scheduler starts all
+    /// of them; the number of concurrent downloads is not capped by a setting.
+    async fn pending_tasks(&self) -> Result<Vec<Task>, StoreError>;
     async fn tasks_in_states(
         &self,
         job: JobId,

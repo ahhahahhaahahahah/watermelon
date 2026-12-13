@@ -49,10 +49,10 @@ public partial class SettingsView : UserControl
     }
 
     /// <summary>
-    /// Adds an output folder chosen by the user.
+    /// Selects the only output folder chosen by the user.
     ///
-    /// The folder picker is the only way to add a root: the page never accepts a
-    /// typed path, so a root always points at a directory the user selected.
+    /// The folder picker is the only way to change it: the page never accepts a
+    /// typed path, so the folder always points at a directory the user selected.
     /// </summary>
     private async void OnBrowseOutputRoot(object? sender, RoutedEventArgs e)
     {
@@ -63,12 +63,12 @@ public partial class SettingsView : UserControl
         }
         var folders = await top.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
         {
-            Title = Localizer.Instance["settings.output_roots"],
+            Title = Localizer.Instance["settings.output_root"],
             AllowMultiple = false,
         });
         if (folders.Count > 0 && DataContext is SettingsViewModel viewModel)
         {
-            await viewModel.AddRootCommand.ExecuteAsync(folders[0].Path.LocalPath);
+            await viewModel.ChangeOutputRootCommand.ExecuteAsync(folders[0].Path.LocalPath);
         }
     }
 }

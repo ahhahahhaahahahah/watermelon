@@ -2,9 +2,9 @@ using Avalonia.Controls;
 
 namespace Watermelon.Desktop.Views;
 
-public partial class DiagnosticsView : UserControl
+public partial class DownloadsView : UserControl
 {
-    public DiagnosticsView()
+    public DownloadsView()
     {
         InitializeComponent();
     }

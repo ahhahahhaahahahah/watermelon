@@ -1,7 +1,7 @@
 //! Application settings and output roots.
 //!
-//! Settings are typed. Numeric limits have explicit ranges and nothing is read
-//! from environment variables at runtime.
+//! Settings are typed. Values have explicit ranges and nothing is read from
+//! environment variables at runtime.
 
 use std::path::PathBuf;
 
@@ -100,32 +100,25 @@ impl Language {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
-    pub max_concurrent_tasks: u32,
-    pub max_per_host: u32,
-    pub materialize_window: u32,
-    pub probe_max_items: u32,
     pub autostart: bool,
     pub theme: ThemeMode,
     pub language: Language,
     /// Number of inactive toolchain sets kept on disk after an update.
     pub keep_toolchain_sets: u32,
-    /// Output root used when a job does not name one explicitly.
-    pub default_output_root: Option<OutputRootId>,
+    /// Active output folder. Every new job writes here. The record is kept when
+    /// the folder changes so artifacts of earlier downloads stay addressable.
+    pub output_root: Option<OutputRootId>,
     pub network: NetworkSettings,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            max_concurrent_tasks: 3,
-            max_per_host: 2,
-            materialize_window: 200,
-            probe_max_items: 20_000,
             autostart: false,
             theme: ThemeMode::System,
             language: Language::System,
             keep_toolchain_sets: 3,
-            default_output_root: None,
+            output_root: None,
             network: NetworkSettings::default(),
         }
     }
@@ -133,30 +126,6 @@ impl Default for AppSettings {
 
 impl AppSettings {
     pub fn validate(&self) -> Result<(), DomainError> {
-        if !(1..=16).contains(&self.max_concurrent_tasks) {
-            return Err(DomainError::InvalidOption {
-                field: "max_concurrent_tasks".to_string(),
-                reason: "must be between 1 and 16".to_string(),
-            });
-        }
-        if !(1..=8).contains(&self.max_per_host) {
-            return Err(DomainError::InvalidOption {
-                field: "max_per_host".to_string(),
-                reason: "must be between 1 and 8".to_string(),
-            });
-        }
-        if !(10..=5000).contains(&self.materialize_window) {
-            return Err(DomainError::InvalidOption {
-                field: "materialize_window".to_string(),
-                reason: "must be between 10 and 5000".to_string(),
-            });
-        }
-        if !(100..=200_000).contains(&self.probe_max_items) {
-            return Err(DomainError::InvalidOption {
-                field: "probe_max_items".to_string(),
-                reason: "must be between 100 and 200000".to_string(),
-            });
-        }
         if !(1..=10).contains(&self.keep_toolchain_sets) {
             return Err(DomainError::InvalidOption {
                 field: "keep_toolchain_sets".to_string(),

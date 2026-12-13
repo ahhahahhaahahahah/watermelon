@@ -61,7 +61,6 @@ pub enum SchedulerCommand {
 pub struct TaskFinished {
     pub task_id: TaskId,
     pub job_id: watermelon_domain::JobId,
-    pub host: String,
     pub outcome: TaskOutcome,
 }
 
@@ -89,7 +88,6 @@ pub struct Scheduler {
 
 struct ActiveTask {
     cancel: CancellationToken,
-    host: String,
     stop_reason: Arc<AtomicU8>,
     handle: Option<JoinHandle<()>>,
 }
@@ -168,8 +166,6 @@ impl Scheduler {
 
     /// Creates tasks from manifests in bounded windows.
     async fn materialize(&mut self) -> Result<(), String> {
-        let settings = self.context.settings_snapshot().await;
-        let window = settings.materialize_window.max(10);
         let cursors = self
             .context
             .store
@@ -201,7 +197,7 @@ impl Scheduler {
             if start >= manifest.items.len() {
                 continue;
             }
-            let end = (start + window as usize).min(manifest.items.len());
+            let end = manifest.items.len();
             let now = Utc::now();
 
             let mut tasks = Vec::with_capacity(end - start);
@@ -265,17 +261,14 @@ impl Scheduler {
         Ok(())
     }
 
-    /// Starts pending tasks while limits allow.
+    /// Starts every pending task.
+    ///
+    /// The scheduler does not cap concurrency: a job materializes and starts all
+    /// of its tasks, and the operating system and the engine own the actual
+    /// resource usage.
     async fn fill(&mut self) {
-        let settings = self.context.settings_snapshot().await;
-        let limit = settings.max_concurrent_tasks as usize;
-        if self.active.len() >= limit {
-            return;
-        }
-
         let now = Instant::now();
-        let fetch = ((limit - self.active.len()) * 3).max(6) as u32;
-        let pending = match self.context.tasks.next_pending(fetch).await {
+        let pending = match self.context.tasks.pending_tasks().await {
             Ok(tasks) => tasks,
             Err(error) => {
                 self.context.logger.log(
@@ -287,22 +280,11 @@ impl Scheduler {
         };
 
         for task in pending {
-            if self.active.len() >= limit {
-                break;
-            }
             if let Some(at) = self.retry_at.get(&task.id) {
                 if *at > now {
                     continue;
                 }
                 self.retry_at.remove(&task.id);
-            }
-            let host_active = self
-                .active
-                .values()
-                .filter(|active| active.host == task.host)
-                .count();
-            if host_active >= settings.max_per_host as usize {
-                continue;
             }
             if let Err(error) = self.start_task(task).await {
                 if error != TOOLCHAIN_NOT_READY {
@@ -401,7 +383,6 @@ impl Scheduler {
         let stop_reason = Arc::new(AtomicU8::new(STOP_NONE));
         let context = self.context.clone();
         let command_tx = self.command_tx.clone();
-        let host = task.host.clone();
         let job_id = task.job_id;
         let task_id = task.id;
         let (output_root, root_id) = self.resolve_output_root(&job).await?;
@@ -442,7 +423,6 @@ impl Scheduler {
                 .send(SchedulerCommand::TaskFinished(TaskFinished {
                     task_id,
                     job_id,
-                    host,
                     outcome,
                 }))
                 .await;
@@ -452,7 +432,6 @@ impl Scheduler {
             task.id,
             ActiveTask {
                 cancel,
-                host: task.host.clone(),
                 stop_reason,
                 handle: Some(handle),
             },
@@ -477,7 +456,7 @@ impl Scheduler {
             }
         }
         let settings = self.context.settings_snapshot().await;
-        if let Some(root_id) = settings.default_output_root {
+        if let Some(root_id) = settings.output_root {
             if let Some(root) = self
                 .context
                 .output_roots
@@ -488,18 +467,7 @@ impl Scheduler {
                 return Ok((root.path, root.id));
             }
         }
-        if let Some(root) = self
-            .context
-            .output_roots
-            .list()
-            .await
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .next()
-        {
-            return Ok((root.path, root.id));
-        }
-        Err("no output root is configured".to_string())
+        Err("no output folder is configured".to_string())
     }
 
     async fn task_finished(&mut self, finished: TaskFinished) {
@@ -547,7 +515,6 @@ impl Scheduler {
                 .publish(CoreEvent::JobProgress(progress));
         }
 
-        let _ = finished.host;
         self.settle_job(finished.job_id).await;
     }
 

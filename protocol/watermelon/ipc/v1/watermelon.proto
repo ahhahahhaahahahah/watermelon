@@ -78,17 +78,23 @@ message Request {
     LogsTailRequest logs_tail = 35;
     DiagnosticsExportRequest diagnostics_export = 36;
     ShellOpenRequest shell_open = 37;
-    OutputRootsRequest output_roots_list = 38;
-    OutputRootAddRequest output_roots_add = 39;
-    UpdateCheckRequest update_check = 40;
-    UpdateInstallRequest update_install = 41;
     NetworkTestRequest network_test = 42;
     CookiesListRequest cookies_list = 43;
     CookiesCollectRequest cookies_collect = 44;
     CookiesImportRequest cookies_import = 45;
     CookieJarIdRequest cookies_delete = 46;
     SettingsPatchRequest settings_patch = 47;
+    QuickDownloadRequest quick_download = 48;
+    OutputRootGetRequest output_root_get = 49;
+    OutputRootSetRequest output_root_set = 50;
+    LogsOpenRequest logs_open = 51;
+    UpdateStatusRequest update_status = 52;
+    UpdatesRunRequest updates_run = 53;
   }
+  // Removed: output root list/add and update check/install. A single active
+  // output root is read and written through output_root_get/set, and updates
+  // are started by updates_run without a version argument.
+  reserved 38, 39, 40, 41;
 }
 
 message SystemSnapshotRequest {}
@@ -161,10 +167,7 @@ message LibraryIdRequest {
 message SettingsGetRequest {}
 
 message SettingsPatch {
-  optional uint32 max_concurrent_tasks = 1;
-  optional uint32 max_per_host = 2;
-  optional uint32 materialize_window = 3;
-  optional uint32 probe_max_items = 4;
+  reserved 1, 2, 3, 4;
   optional bool autostart = 5;
   optional string theme = 6;
   optional string language = 7;
@@ -222,16 +225,22 @@ message ShellOpenRequest {
   bool reveal = 2;
 }
 
-message OutputRootsRequest {}
+message OutputRootGetRequest {}
 
-message OutputRootAddRequest {
+message OutputRootSetRequest {
   string path = 1;
 }
 
-message UpdateCheckRequest {}
+message LogsOpenRequest {}
 
-message UpdateInstallRequest {
-  string version = 1;
+message UpdateStatusRequest {}
+
+message UpdatesRunRequest {}
+
+message QuickDownloadRequest {
+  /// Client supplied identifier that makes a repeated request idempotent.
+  string request_id = 1;
+  string url = 2;
 }
 
 // ---------------------------------------------------------------------------
@@ -257,22 +266,40 @@ message Response {
     ToolchainListDto tools = 15;
     LogsDto logs = 16;
     DiagnosticsDto diagnostics = 17;
-    OutputRootListDto output_roots = 18;
+    OutputRootDto output_root = 18;
     StringResponseDto text = 19;
-    UpdateInfoDto update_info = 20;
+    UpdateStatusDto update_status = 20;
     NetworkTestDto network_test = 21;
     CookieJarListDto cookies = 22;
     CookieJarDto cookie_jar = 23;
+    QuickDownloadStartedDto quick_download = 24;
   }
 }
 
-message UpdateInfoDto {
+message UpdateApplicationDto {
   string current_version = 1;
   string available_version = 2;
-  string url = 3;
-  string sha256 = 4;
-  string notes = 5;
-  bool available = 6;
+  string notes = 3;
+  bool update_available = 4;
+  uint64 downloaded_bytes = 5;
+  uint64 total_bytes = 6;
+  bool has_progress = 7;
+  string error = 8;
+}
+
+message UpdateToolchainDto {
+  bool installed = 1;
+  bool update_available = 2;
+  repeated string changed_components = 3;
+  string set_id = 4;
+  string error = 5;
+}
+
+message UpdateStatusDto {
+  string state = 1;
+  UpdateApplicationDto application = 2;
+  UpdateToolchainDto toolchain = 3;
+  string error = 4;
 }
 
 message EmptyResponse {}
@@ -308,12 +335,18 @@ message SnapshotDto {
   SettingsDto settings = 5;
   repeated ProfileDto profiles = 6;
   ToolchainDto toolchain = 7;
-  repeated OutputRootDto output_roots = 8;
+  OutputRootDto output_root = 8;
   repeated TaskProgressDto progress = 9;
 }
 
 message ProbeStartedDto {
   string probe_id = 1;
+}
+
+message QuickDownloadStartedDto {
+  string probe_id = 1;
+  /// Set when the request id already produced a job.
+  string job_id = 2;
 }
 
 message ProbeItemDto {
@@ -420,7 +453,8 @@ message DownloadOptionsDto {
   uint32 aria2c_connections = 18;
   uint32 aria2c_split = 19;
   uint32 aria2c_min_split_size_mb = 20;
-  string output_root_id = 21;
+  // Removed: every job writes to the single active output folder.
+  reserved 21;
 }
 
 message NamingTemplatesDto {
@@ -436,15 +470,11 @@ message NamingPreviewDto {
 }
 
 message SettingsDto {
-  uint32 max_concurrent_tasks = 1;
-  uint32 max_per_host = 2;
-  uint32 materialize_window = 3;
-  uint32 probe_max_items = 4;
+  reserved 1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15, 17;
   bool autostart = 7;
   string theme = 8;
   string language = 9;
   NetworkSettingsDto network = 16;
-  reserved 5, 6, 10, 11, 12, 13, 14, 15, 17;
 }
 
 message NetworkProxyDto {
@@ -555,10 +585,6 @@ message OutputRootDto {
   string path = 2;
 }
 
-message OutputRootListDto {
-  repeated OutputRootDto roots = 1;
-}
-
 // ---------------------------------------------------------------------------
 // Events
 // ---------------------------------------------------------------------------
@@ -577,11 +603,16 @@ message Event {
     ShuttingDownEvent shutting_down = 10;
     ToolchainInstallProgressEvent toolchain_install_progress = 11;
     SettingsChangedEvent settings_changed = 12;
+    UpdateChangedEvent update_changed = 13;
   }
 }
 
 message SettingsChangedEvent {
   SettingsDto settings = 1;
+}
+
+message UpdateChangedEvent {
+  UpdateStatusDto status = 1;
 }
 
 message ToolchainInstallProgressEvent {
@@ -672,4 +703,7 @@ message WarningEvent {
   string message = 2;
 }
 
-message ShuttingDownEvent {}
+message ShuttingDownEvent {
+  /// True when the core stops so the installer can replace application files.
+  bool for_update = 1;
+}

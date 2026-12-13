@@ -22,6 +22,7 @@ pub mod settings;
 pub mod state;
 pub mod task;
 pub mod toolchain;
+pub mod updates;
 pub mod version;
 
 pub use artifact::{Artifact, ArtifactKind};
@@ -53,4 +54,5 @@ pub use settings::{
 pub use state::{JobState, TaskState};
 pub use task::Task;
 pub use toolchain::{ToolchainComponentRecord, ToolchainRecord};
+pub use updates::{UpdateApplication, UpdateState, UpdateStatus, UpdateToolchain};
 pub use version::{check_version, VersionCompatibility, VersionKey};

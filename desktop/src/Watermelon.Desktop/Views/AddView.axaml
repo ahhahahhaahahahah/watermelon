@@ -2,12 +2,25 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Watermelon.Desktop.ViewModels"
              xmlns:models="using:Watermelon.Desktop.Models"
+             xmlns:views="using:Watermelon.Desktop.Views"
              xmlns:loc="using:Watermelon.Desktop.Localization"
              x:Class="Watermelon.Desktop.Views.AddView"
              x:DataType="vm:AddViewModel">
 
   <ScrollViewer>
-    <StackPanel Margin="28,24" Spacing="18" MaxWidth="980" HorizontalAlignment="Stretch">
+    <StackPanel x:Name="ContentPanel" Margin="28,24" Spacing="18" MaxWidth="980"
+                HorizontalAlignment="Stretch">
+
+      <!-- The spacer centers the composer while the page has no other content.
+           Its height is animated by the view, so the composer glides up when
+           items, quality options or downloads appear. -->
+      <Border x:Name="ComposerSpacer" Height="0">
+        <Border.Transitions>
+          <Transitions>
+            <DoubleTransition Property="Height" Duration="0:0:0.28" Easing="CubicEaseOut" />
+          </Transitions>
+        </Border.Transitions>
+      </Border>
 
       <StackPanel Spacing="4">
         <TextBlock Text="{loc:Loc add.title}" Classes="h1" />
@@ -16,36 +29,29 @@
 
       <Border Classes="card">
         <StackPanel Spacing="10">
-          <StackPanel Orientation="Horizontal" Spacing="16">
-            <RadioButton GroupName="source" Content="{loc:Loc add.url_mode}"
-                         IsChecked="{Binding UrlMode, Mode=TwoWay}" />
-            <RadioButton GroupName="source" Content="{loc:Loc add.search_mode}"
-                         IsChecked="{Binding SearchMode, Mode=TwoWay}" />
-          </StackPanel>
-          <Grid ColumnDefinitions="*,Auto">
+          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
             <TextBox Grid.Column="0"
                      Text="{Binding Url}"
                      PlaceholderText="{loc:Loc add.url}"
-                     FontSize="14"
-                     IsVisible="{Binding UrlMode}" />
-            <Grid Grid.Column="0" ColumnDefinitions="*,Auto" ColumnSpacing="8"
-                  IsVisible="{Binding SearchMode}">
-              <TextBox Grid.Column="0" Text="{Binding SearchQuery}"
-                       PlaceholderText="{loc:Loc add.search_placeholder}" />
-              <NumericUpDown Grid.Column="1" Width="140" Minimum="1" Maximum="200"
-                             Value="{Binding SearchLimit}" />
-            </Grid>
-            <Button Grid.Column="1" Classes="primary" Margin="10,0,0,0"
-                    Command="{Binding InspectCommand}"
+                     FontSize="14" />
+            <Button Grid.Column="1" Classes="primary"
+                    Command="{Binding QuickDownloadCommand}"
+                    IsEnabled="{Binding !IsQuickStarting}">
+              <TextBlock Text="{loc:Loc add.quick}" />
+            </Button>
+            <Button Grid.Column="2"
+                    Command="{Binding ConfigureCommand}"
                     IsEnabled="{Binding !IsInspecting}">
-              <TextBlock Text="{loc:Loc add.inspect}" />
+              <TextBlock Text="{loc:Loc add.configure}" />
             </Button>
           </Grid>
           <TextBlock Text="{Binding Status}" Classes="caption" />
+          <TextBlock Text="{Binding Error}" Foreground="{DynamicResource DangerBrush}"
+                     IsVisible="{Binding Error, Converter={StaticResource NotEmpty}}" />
         </StackPanel>
       </Border>
 
-      <Border Classes="card" IsVisible="{Binding !IsInspecting}">
+      <Border Classes="card" IsVisible="{Binding ShowItems}">
         <StackPanel Spacing="12">
           <Grid ColumnDefinitions="*,Auto">
             <TextBlock Grid.Column="0" Text="{loc:Loc add.items}" Classes="h2" />
@@ -81,7 +87,7 @@
         </StackPanel>
       </Border>
 
-      <Border Classes="card">
+      <Border Classes="card" IsVisible="{Binding ShowQuality}">
         <StackPanel Spacing="12">
           <TextBlock Text="{loc:Loc add.quality}" Classes="h2" />
           <Grid ColumnDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="12">
@@ -103,9 +109,11 @@
           </Grid>
           <TextBlock Text="{loc:Loc add.quality_hint}" Classes="caption"
                      IsVisible="{Binding ShowQualityHint}" />
-          <TextBlock Text="{Binding Error}" Foreground="{DynamicResource DangerBrush}"
-                     IsVisible="{Binding Error, Converter={StaticResource NotEmpty}}" />
         </StackPanel>
+      </Border>
+
+      <Border IsVisible="{Binding Downloads.HasJobs}">
+        <views:DownloadsView DataContext="{Binding Downloads}" />
       </Border>
 
     </StackPanel>

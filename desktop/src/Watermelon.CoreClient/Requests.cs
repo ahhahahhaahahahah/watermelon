@@ -14,23 +14,14 @@ public static class Requests
         SystemSnapshot = new SystemSnapshotRequest(),
     };
 
-    public static Request Info() => new()
-    {
-        SystemInfo = new SystemInfoRequest(),
-    };
-
     public static Request Probe(string url, DownloadOptionsDto options) => new()
     {
         ProbeRun = new ProbeRunRequest { Url = url, Options = options },
     };
 
-    public static Request Search(string query, uint limit, DownloadOptionsDto options) => new()
+    public static Request QuickDownload(string requestId, string url) => new()
     {
-        ProbeRun = new ProbeRunRequest
-        {
-            Search = new SearchSourceDto { Query = query, Limit = limit },
-            Options = options,
-        },
+        QuickDownload = new QuickDownloadRequest { RequestId = requestId, Url = url },
     };
 
     public static Request CreateJob(
@@ -111,14 +102,17 @@ public static class Requests
         NetworkTest = new NetworkTestRequest { Proxy = proxy, Password = password },
     };
 
-    public static Request Logs(uint lines) => new() { LogsTail = new LogsTailRequest { Lines = lines } };
+    public static Request OutputRoot() => new() { OutputRootGet = new OutputRootGetRequest() };
 
-    public static Request Diagnostics() => new() { DiagnosticsExport = new DiagnosticsExportRequest() };
-
-    public static Request OutputRoots() => new() { OutputRootsList = new OutputRootsRequest() };
-
-    public static Request AddOutputRoot(string path) => new()
+    public static Request SetOutputRoot(string path) => new()
     {
-        OutputRootsAdd = new OutputRootAddRequest { Path = path },
+        OutputRootSet = new OutputRootSetRequest { Path = path },
     };
+
+    public static Request OpenLogs() => new() { LogsOpen = new LogsOpenRequest() };
+
+    public static Request UpdateStatus() => new() { UpdateStatus = new UpdateStatusRequest() };
+
+    /// <summary>Starts a check-and-install pass for the application and tools.</summary>
+    public static Request RunUpdates() => new() { UpdatesRun = new UpdatesRunRequest() };
 }

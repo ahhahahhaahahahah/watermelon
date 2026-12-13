@@ -43,17 +43,9 @@
                   Command="{Binding NavigateCommand}" CommandParameter="add">
             <TextBlock Text="{loc:Loc nav.add}" />
           </Button>
-          <Button Classes="nav" Classes.active="{Binding CurrentKey, Converter={StaticResource Equals}, ConverterParameter=queue}"
-                  Command="{Binding NavigateCommand}" CommandParameter="queue">
-            <TextBlock Text="{loc:Loc nav.queue}" />
-          </Button>
           <Button Classes="nav" Classes.active="{Binding CurrentKey, Converter={StaticResource Equals}, ConverterParameter=settings}"
                   Command="{Binding NavigateCommand}" CommandParameter="settings">
             <TextBlock Text="{loc:Loc nav.settings}" />
-          </Button>
-          <Button Classes="nav" Classes.active="{Binding CurrentKey, Converter={StaticResource Equals}, ConverterParameter=diagnostics}"
-                  Command="{Binding NavigateCommand}" CommandParameter="diagnostics">
-            <TextBlock Text="{loc:Loc nav.diagnostics}" />
           </Button>
         </StackPanel>
 
@@ -81,14 +73,8 @@
           <DataTemplate DataType="vm:AddViewModel">
             <views:AddView />
           </DataTemplate>
-          <DataTemplate DataType="vm:QueueViewModel">
-            <views:QueueView />
-          </DataTemplate>
           <DataTemplate DataType="vm:SettingsViewModel">
             <views:SettingsView />
-          </DataTemplate>
-          <DataTemplate DataType="vm:DiagnosticsViewModel">
-            <views:DiagnosticsView />
           </DataTemplate>
         </ContentControl.DataTemplates>
       </ContentControl>

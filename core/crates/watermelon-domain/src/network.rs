@@ -267,13 +267,13 @@ impl ProxySettings {
         }
         match self.mode {
             ProxyMode::Disabled => Ok(()),
-            ProxyMode::Manual => {
-                let endpoint = self
-                    .endpoint
-                    .as_ref()
-                    .ok_or_else(|| invalid("network.proxy", "manual mode requires an endpoint"))?;
-                endpoint.validate()
-            }
+            // The mode is the user's intent switch. An endpoint appears as soon
+            // as the user fills the address; until then manual mode simply
+            // applies no proxy.
+            ProxyMode::Manual => match &self.endpoint {
+                Some(endpoint) => endpoint.validate(),
+                None => Ok(()),
+            },
         }
     }
 
@@ -319,18 +319,10 @@ pub struct CookieSettings {
 
 impl CookieSettings {
     pub fn validate(&self) -> Result<(), DomainError> {
-        match self.mode {
-            CookieMode::Disabled => Ok(()),
-            CookieMode::Jar => {
-                if self.jar_id.is_none() {
-                    return Err(invalid(
-                        "network.cookies",
-                        "cookie mode requires a selected jar",
-                    ));
-                }
-                Ok(())
-            }
-        }
+        // The mode is the user's intent switch. A jar appears when the user
+        // collects or imports one; until then jar mode simply applies no
+        // cookies.
+        Ok(())
     }
 }
 

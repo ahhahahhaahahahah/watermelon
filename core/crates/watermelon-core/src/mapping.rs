@@ -9,14 +9,15 @@ use watermelon_domain::{
     AppSettings, Artifact, CookieJar, CookieMode, CookieSettings, DownloadOptions, Job,
     JobManifest, JobProgress, Language, LibraryEntry, MediaItem, NamingTemplates, NetworkSettings,
     Profile, ProxyEndpoint, ProxyMode, ProxyScheme, ProxySettings, Task, TaskProgress, ThemeMode,
-    ToolchainRecord,
+    ToolchainRecord, UpdateStatus,
 };
 use watermelon_ipc::proto::{
     probe_event_dto, ArtifactDto, CookieJarDto, DownloadOptionsDto, ErrorDto, JobDto,
     JobProgressDto, LibraryEntryDto, LogsDto, NamingTemplatesDto, NetworkProxyDto,
     NetworkSettingsDto, NetworkTestDto, ProbeEventDto, ProbeFinishedEventDto, ProbeItemDto,
     ProbeItemEventDto, ProbeProgressEventDto, ProfileDto, SettingsDto, SettingsPatch, TaskDto,
-    TaskProgressDto, ToolchainComponentDto, ToolchainDto,
+    TaskProgressDto, ToolchainComponentDto, ToolchainDto, UpdateApplicationDto, UpdateStatusDto,
+    UpdateToolchainDto,
 };
 use watermelon_ports::{ProbeEvent, ProxyTest};
 
@@ -59,10 +60,6 @@ pub fn options_to_dto(options: &DownloadOptions) -> DownloadOptionsDto {
         aria2c_connections: options.aria2c.connections,
         aria2c_split: options.aria2c.split,
         aria2c_min_split_size_mb: options.aria2c.min_split_size_mb,
-        output_root_id: options
-            .output_root_id
-            .map(|value| value.to_string())
-            .unwrap_or_default(),
     }
 }
 
@@ -105,7 +102,6 @@ pub fn options_from_dto(dto: &DownloadOptionsDto) -> DownloadOptions {
             split: dto.aria2c_split.max(1),
             min_split_size_mb: dto.aria2c_min_split_size_mb.max(1),
         },
-        output_root_id: dto.output_root_id.parse().ok(),
     }
 }
 
@@ -223,10 +219,6 @@ fn artifact_to_dto(artifact: &Artifact, absolute: Option<&std::path::Path>) -> A
 
 pub fn settings_to_dto(settings: &AppSettings) -> SettingsDto {
     SettingsDto {
-        max_concurrent_tasks: settings.max_concurrent_tasks,
-        max_per_host: settings.max_per_host,
-        materialize_window: settings.materialize_window,
-        probe_max_items: settings.probe_max_items,
         autostart: settings.autostart,
         theme: settings.theme.as_str().to_string(),
         language: settings.language.as_str().to_string(),
@@ -355,18 +347,6 @@ pub fn apply_settings_patch(
     settings: &mut AppSettings,
     patch: &SettingsPatch,
 ) -> Result<(), watermelon_domain::DomainError> {
-    if let Some(value) = patch.max_concurrent_tasks {
-        settings.max_concurrent_tasks = value;
-    }
-    if let Some(value) = patch.max_per_host {
-        settings.max_per_host = value;
-    }
-    if let Some(value) = patch.materialize_window {
-        settings.materialize_window = value;
-    }
-    if let Some(value) = patch.probe_max_items {
-        settings.probe_max_items = value;
-    }
     if let Some(value) = patch.autostart {
         settings.autostart = value;
     }
@@ -507,6 +487,31 @@ pub fn probe_event_to_dto(event: ProbeEvent) -> ProbeEventDto {
 
 pub fn logs_to_dto(lines: Vec<String>) -> LogsDto {
     LogsDto { lines }
+}
+
+/// Wire form of the combined update status.
+pub fn update_status_to_dto(status: &UpdateStatus) -> UpdateStatusDto {
+    UpdateStatusDto {
+        state: status.state.as_str().to_string(),
+        application: Some(UpdateApplicationDto {
+            current_version: status.application.current_version.clone(),
+            available_version: status.application.available_version.clone(),
+            notes: status.application.notes.clone(),
+            update_available: status.application.update_available,
+            downloaded_bytes: status.application.downloaded_bytes,
+            total_bytes: status.application.total_bytes,
+            has_progress: status.application.has_progress,
+            error: status.application.error.clone(),
+        }),
+        toolchain: Some(UpdateToolchainDto {
+            installed: status.toolchain.installed,
+            update_available: status.toolchain.update_available,
+            changed_components: status.toolchain.changed_components.clone(),
+            set_id: status.toolchain.set_id.clone(),
+            error: status.toolchain.error.clone(),
+        }),
+        error: status.error.clone(),
+    }
 }
 
 /// Converts a manifest to a map used by naming preview and diagnostics.

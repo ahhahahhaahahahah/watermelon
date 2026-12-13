@@ -5,7 +5,7 @@
 
 use watermelon_domain::{
     AppSettings, Job, JobId, JobProgress, LibraryEntry, MediaItem, ProbeId, Task, TaskProgress,
-    ToolchainRecord,
+    ToolchainRecord, UpdateStatus,
 };
 
 #[derive(Debug, Clone)]
@@ -55,8 +55,14 @@ pub enum CoreEvent {
     },
     LibraryChanged(LibraryEntry),
     SettingsChanged(AppSettings),
+    UpdateChanged(UpdateStatus),
     Warning(CoreWarning),
-    ShuttingDown,
+    /// The core is stopping. `for_update` tells a client that an installer is
+    /// about to replace application files, so the client must exit instead of
+    /// reconnecting to the old process.
+    ShuttingDown {
+        for_update: bool,
+    },
 }
 
 impl CoreEvent {

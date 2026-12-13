@@ -35,7 +35,7 @@ impl IpcClient {
             request_id: 0,
             kind: Some(frame::Kind::Hello(Hello {
                 protocol_major: 1,
-                protocol_minor: 0,
+                protocol_minor: 1,
                 client_name: "watermelon-client".to_string(),
                 last_event_seq: 0,
             })),

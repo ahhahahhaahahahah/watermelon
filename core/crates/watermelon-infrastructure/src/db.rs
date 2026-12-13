@@ -12,7 +12,7 @@ use watermelon_ports::StoreError;
 
 /// Current schema version. A database created with another version is discarded:
 /// the project is in closed development and recreates its schema.
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 pub struct Database {
     connection: Mutex<Connection>,
@@ -194,7 +194,7 @@ CREATE TABLE IF NOT EXISTS cookie_jars (
     expires_at TEXT
 );
 
-PRAGMA user_version = 3;
+PRAGMA user_version = 4;
 "#,
             )
             .map_err(|error| StoreError::Database(error.to_string()))?;

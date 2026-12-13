@@ -443,15 +443,12 @@ impl TaskStore for SqliteStore {
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)
     }
 
-    async fn next_pending(&self, limit: u32) -> Result<Vec<Task>, StoreError> {
+    async fn pending_tasks(&self) -> Result<Vec<Task>, StoreError> {
         let connection = self.db.lock()?;
-        let sql = format!(
-            "SELECT {TASK_COLUMNS} FROM tasks WHERE state = 'pending' ORDER BY created_at LIMIT ?1"
-        );
+        let sql =
+            format!("SELECT {TASK_COLUMNS} FROM tasks WHERE state = 'pending' ORDER BY created_at");
         let mut statement = connection.prepare(&sql).map_err(db_error)?;
-        let rows = statement
-            .query_map(params![limit as i64], task_from_row)
-            .map_err(db_error)?;
+        let rows = statement.query_map([], task_from_row).map_err(db_error)?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)
     }
 

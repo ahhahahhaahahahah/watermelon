@@ -85,8 +85,8 @@ pub struct LatestVersions {
 }
 
 impl LatestVersions {
-    /// Component ids whose installed version differs from the newest one.
-    pub fn differs(&self, manifest: &ToolchainManifest) -> Vec<String> {
+    /// Components whose installed version differs from the newest one.
+    pub fn changes(&self, manifest: &ToolchainManifest) -> Vec<String> {
         let mut changed = Vec::new();
         for component in &manifest.components {
             if let Some(latest) = self.components.get(&component.id) {

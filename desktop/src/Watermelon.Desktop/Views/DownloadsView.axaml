@@ -1,0 +1,99 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Watermelon.Desktop.ViewModels"
+             xmlns:models="using:Watermelon.Desktop.Models"
+             xmlns:loc="using:Watermelon.Desktop.Localization"
+             x:Class="Watermelon.Desktop.Views.DownloadsView"
+             x:DataType="vm:DownloadsViewModel">
+
+  <StackPanel Spacing="12">
+
+    <Grid ColumnDefinitions="*,Auto">
+      <TextBlock Grid.Column="0" Text="{loc:Loc downloads.title}" Classes="h2" />
+      <TextBlock Grid.Column="1" Text="{Binding Error}" Classes="caption"
+                 Foreground="{DynamicResource DangerBrush}"
+                 IsVisible="{Binding Error, Converter={StaticResource NotEmpty}}" />
+    </Grid>
+
+    <TextBlock Text="{Binding EmptyLabel}" Classes="caption"
+               IsVisible="{Binding Jobs.Count, Converter={StaticResource Zero}}" />
+
+    <ListBox ItemsSource="{Binding Jobs}"
+             SelectedItem="{Binding SelectedJob}"
+             MaxHeight="320"
+             Background="Transparent">
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="models:JobRow">
+          <Border Classes="card" Margin="0,4" Padding="14,12">
+            <Grid RowDefinitions="Auto,Auto,Auto" ColumnDefinitions="*,Auto">
+              <TextBlock Grid.Row="0" Grid.Column="0" Text="{Binding Title}"
+                         FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+              <Border Grid.Row="0" Grid.Column="1" Classes="pill">
+                <TextBlock Text="{Binding StateLabel}" Classes="caption" />
+              </Border>
+
+              <ProgressBar Grid.Row="1" Grid.ColumnSpan="2" Margin="0,10,0,0"
+                           Minimum="0" Maximum="100" Value="{Binding Progress}" />
+
+              <StackPanel Grid.Row="2" Grid.ColumnSpan="2" Orientation="Horizontal"
+                          Spacing="14" Margin="0,8,0,0">
+                <TextBlock Text="{Binding ProgressLabel}" Classes="caption" />
+                <TextBlock Text="{Binding Speed}" Classes="caption" />
+                <TextBlock Text="{Binding Eta}" Classes="caption" />
+              </StackPanel>
+            </Grid>
+          </Border>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+
+    <Border Classes="card" IsVisible="{Binding HasSelection}">
+      <StackPanel Spacing="10">
+        <TextBlock Text="{loc:Loc downloads.tasks}" Classes="h2" />
+
+        <WrapPanel Orientation="Horizontal">
+          <Button Classes="ghost" Margin="0,0,6,6"
+                  Command="{Binding PauseCommand}" CommandParameter="{Binding SelectedJob}">
+            <TextBlock Text="{loc:Loc downloads.pause}" Classes="caption" />
+          </Button>
+          <Button Classes="ghost" Margin="0,0,6,6"
+                  Command="{Binding ResumeCommand}" CommandParameter="{Binding SelectedJob}">
+            <TextBlock Text="{loc:Loc downloads.resume}" Classes="caption" />
+          </Button>
+          <Button Classes="ghost" Margin="0,0,6,6"
+                  Command="{Binding CancelCommand}" CommandParameter="{Binding SelectedJob}">
+            <TextBlock Text="{loc:Loc downloads.cancel}" Classes="caption" />
+          </Button>
+          <Button Classes="ghost" Margin="0,0,6,6"
+                  Command="{Binding RetryFailedCommand}" CommandParameter="{Binding SelectedJob}">
+            <TextBlock Text="{loc:Loc downloads.retry}" Classes="caption" />
+          </Button>
+          <Button Classes="ghost danger" Margin="0,0,6,6"
+                  Command="{Binding RemoveCommand}" CommandParameter="{Binding SelectedJob}">
+            <TextBlock Text="{loc:Loc downloads.remove}" Classes="caption" />
+          </Button>
+        </WrapPanel>
+
+        <TextBlock Text="{Binding SelectedJob.ErrorMessage}" Classes="caption"
+                   Foreground="{DynamicResource DangerBrush}"
+                   IsVisible="{Binding SelectedJob.ErrorMessage, Converter={StaticResource NotEmpty}}" />
+
+        <ListBox ItemsSource="{Binding Tasks}" MaxHeight="260" Background="Transparent">
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="models:TaskRow">
+              <Grid RowDefinitions="Auto,Auto" Margin="0,5">
+                <TextBlock Grid.Row="0" Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+                <Grid Grid.Row="1" ColumnDefinitions="*,Auto,Auto" Margin="0,4,0,0">
+                  <ProgressBar Grid.Column="0" Minimum="0" Maximum="100" Value="{Binding Progress}" />
+                  <TextBlock Grid.Column="1" Text="{Binding Detail}" Classes="caption" Margin="10,0,0,0" />
+                  <TextBlock Grid.Column="2" Text="{Binding StateLabel}" Classes="caption" Margin="10,0,0,0" />
+                </Grid>
+              </Grid>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+      </StackPanel>
+    </Border>
+
+  </StackPanel>
+</UserControl>

@@ -74,7 +74,7 @@ pub fn build_job(params: BuildJobParams<'_>) -> Result<JobDraft, DomainError> {
         params.engine_id,
         params.toolchain_set_id,
         Some(params.profile.id),
-        params.output_root_id.or(params.options.output_root_id),
+        params.output_root_id,
         params.title,
         params.options,
         params.profile.naming.clone(),

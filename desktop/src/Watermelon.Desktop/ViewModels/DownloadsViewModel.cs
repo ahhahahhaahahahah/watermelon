@@ -10,12 +10,14 @@ using Watermelon.Ipc.V1;
 namespace Watermelon.Desktop.ViewModels;
 
 /// <summary>
-/// Queue page: jobs with live progress, task drill-down and commands.
+/// Downloads section of the add page: jobs with live progress, task drill-down
+/// and commands.
 ///
-/// Progress events update wrappers in place, so a hundred ticks per second do
-/// not rebuild the list.
+/// It is a section, not a page, so it has no navigation entry. Progress events
+/// update wrappers in place, so a hundred ticks per second do not rebuild the
+/// list.
 /// </summary>
-public sealed partial class QueueViewModel : ViewModelBase
+public sealed partial class DownloadsViewModel : ViewModelBase
 {
     private readonly CoreHostService _host;
 
@@ -28,7 +30,7 @@ public sealed partial class QueueViewModel : ViewModelBase
     [ObservableProperty]
     private bool _isLoading;
 
-    public QueueViewModel(CoreHostService host)
+    public DownloadsViewModel(CoreHostService host)
     {
         _host = host;
     }
@@ -36,6 +38,12 @@ public sealed partial class QueueViewModel : ViewModelBase
     public ObservableCollection<JobRow> Jobs { get; } = new();
 
     public ObservableCollection<TaskRow> Tasks { get; } = new();
+
+    public bool HasJobs => Jobs.Count > 0;
+
+    public bool HasSelection => SelectedJob is not null;
+
+    public string EmptyLabel => Localizer.Instance["downloads.empty"];
 
     public async Task LoadAsync(CancellationToken cancellationToken)
     {
@@ -51,6 +59,11 @@ public sealed partial class QueueViewModel : ViewModelBase
                 {
                     Jobs.Add(new JobRow(job));
                 }
+                if (SelectedJob is not null && Jobs.All(job => job.Id != SelectedJob.Id))
+                {
+                    SelectedJob = null;
+                }
+                OnPropertyChanged(nameof(HasJobs));
             }
         }
         catch (Exception error)
@@ -66,6 +79,7 @@ public sealed partial class QueueViewModel : ViewModelBase
     partial void OnSelectedJobChanged(JobRow? value)
     {
         Tasks.Clear();
+        OnPropertyChanged(nameof(HasSelection));
         if (value is not null)
         {
             _ = LoadTasksAsync(value);
@@ -133,6 +147,7 @@ public sealed partial class QueueViewModel : ViewModelBase
         }
         await RunAsync(Requests.RemoveJob(job.Id));
         Jobs.Remove(job);
+        OnPropertyChanged(nameof(HasJobs));
         if (SelectedJob == job)
         {
             SelectedJob = null;
@@ -172,6 +187,7 @@ public sealed partial class QueueViewModel : ViewModelBase
                 if (row is null)
                 {
                     Jobs.Insert(0, new JobRow(dto));
+                    OnPropertyChanged(nameof(HasJobs));
                 }
                 else
                 {
@@ -209,5 +225,17 @@ public sealed partial class QueueViewModel : ViewModelBase
         }
     }
 
-    public string EmptyLabel => Localizer.Instance["queue.empty"];
+    public override void RefreshLocalization()
+    {
+        OnPropertyChanged(nameof(EmptyLabel));
+        foreach (var job in Jobs)
+        {
+            job.RefreshLocalization();
+        }
+        foreach (var task in Tasks)
+        {
+            task.RefreshLocalization();
+        }
+        base.RefreshLocalization();
+    }
 }

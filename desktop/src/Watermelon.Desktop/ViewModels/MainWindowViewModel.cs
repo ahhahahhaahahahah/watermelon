@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Watermelon.CoreClient;
@@ -39,27 +38,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         _host = host;
         Add = new AddViewModel(host);
-        Queue = new QueueViewModel(host);
         Settings = new SettingsViewModel(host, _theme);
-        Diagnostics = new DiagnosticsViewModel(host);
         CurrentPage = Add;
     }
 
     public AddViewModel Add { get; }
 
-    public QueueViewModel Queue { get; }
-
     public SettingsViewModel Settings { get; }
 
-    public DiagnosticsViewModel Diagnostics { get; }
-
-    public ObservableCollection<NavigationItem> Navigation { get; } = new()
-    {
-        new NavigationItem("add", "nav.add"),
-        new NavigationItem("queue", "nav.queue"),
-        new NavigationItem("settings", "nav.settings"),
-        new NavigationItem("diagnostics", "nav.diagnostics"),
-    };
+    /// <summary>Raised when an installer replaces the application files.</summary>
+    public event Action? ShutdownRequested;
 
     public async Task InitializeAsync()
     {
@@ -67,6 +55,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _host.EventReceived += OnEvent;
         _host.ConnectionChanged += OnConnectionChanged;
         _host.SnapshotReceived += OnSnapshot;
+        _host.ShutdownRequested += OnShutdownRequested;
         Localizer.Instance.PropertyChanged += OnLocalizerChanged;
 
         try
@@ -86,10 +75,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private async Task RefreshAllAsync(CancellationToken cancellationToken)
     {
-        await Queue.LoadAsync(cancellationToken);
-        await Settings.LoadRootsAsync();
+        await Add.LoadAsync(cancellationToken);
+        await Settings.LoadOutputRootAsync();
         await Settings.LoadCookiesAsync();
-        await Diagnostics.LoadAsync(cancellationToken);
     }
 
     private void OnConnectionChanged(bool connected)
@@ -113,7 +101,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         Avalonia.Threading.Dispatcher.UIThread.Post(() =>
         {
             Settings.Apply(snapshot.Settings ?? new SettingsDto());
+            Settings.ApplyOutputRoot(snapshot.OutputRoot);
             _theme.Apply(snapshot.Settings?.Theme ?? "system");
+            _ = Add.Downloads.LoadAsync(CancellationToken.None);
             _ = Settings.LoadCookiesAsync();
             HasBanner = false;
         });
@@ -123,7 +113,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         Avalonia.Threading.Dispatcher.UIThread.Post(() =>
         {
-            Queue.HandleEvent(value);
             Add.HandleEvent(value);
             if (value.KindCase == Event.KindOneofCase.SettingsChanged)
             {
@@ -132,6 +121,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 {
                     Settings.Apply(settings);
                     _theme.Apply(settings.Theme);
+                    _ = Settings.LoadOutputRootAsync();
+                }
+            }
+            if (value.KindCase == Event.KindOneofCase.UpdateChanged)
+            {
+                var status = value.UpdateChanged.Status;
+                if (status is not null)
+                {
+                    Settings.ApplyUpdate(status);
                 }
             }
             if (value.KindCase == Event.KindOneofCase.Warning)
@@ -142,26 +140,17 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         });
     }
 
+    private void OnShutdownRequested()
+    {
+        ShutdownRequested?.Invoke();
+    }
+
     private void OnLocalizerChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         Avalonia.Threading.Dispatcher.UIThread.Post(() =>
         {
             Add.RefreshLocalization();
-            Queue.RefreshLocalization();
             Settings.RefreshLocalization();
-            Diagnostics.RefreshLocalization();
-            foreach (var job in Queue.Jobs)
-            {
-                job.RefreshLocalization();
-            }
-            foreach (var task in Queue.Tasks)
-            {
-                task.RefreshLocalization();
-            }
-            foreach (var item in Add.Items)
-            {
-                item.RefreshLocalization();
-            }
             if (_reconnecting)
             {
                 Banner = Localizer.Instance["status.reconnecting"];
@@ -175,9 +164,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         CurrentKey = key;
         CurrentPage = key switch
         {
-            "queue" => Queue,
             "settings" => Settings,
-            "diagnostics" => Diagnostics,
             _ => Add,
         };
     }
@@ -191,10 +178,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public void Dispose()
     {
         _lifetime?.Cancel();
+        Add.Dispose();
         Settings.Dispose();
         _host.EventReceived -= OnEvent;
         _host.ConnectionChanged -= OnConnectionChanged;
         _host.SnapshotReceived -= OnSnapshot;
+        _host.ShutdownRequested -= OnShutdownRequested;
         Localizer.Instance.PropertyChanged -= OnLocalizerChanged;
         _ = DisposeHostAsync();
         _lifetime?.Dispose();
@@ -204,18 +193,4 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         await _host.DisposeAsync();
     }
-}
-
-/// <summary>Navigation entry shown in the sidebar.</summary>
-public sealed class NavigationItem
-{
-    public NavigationItem(string key, string labelKey)
-    {
-        Key = key;
-        LabelKey = labelKey;
-    }
-
-    public string Key { get; }
-
-    public string LabelKey { get; }
 }

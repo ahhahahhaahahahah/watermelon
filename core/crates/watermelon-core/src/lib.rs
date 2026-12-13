@@ -14,6 +14,7 @@ pub mod probe;
 pub mod progress;
 pub mod scheduler;
 pub mod services;
+pub mod update_coordinator;
 pub mod updates;
 
 pub use api::ApiService;
@@ -24,4 +25,5 @@ pub use network::{NetworkService, ProxyPasswordUpdate, PROXY_PASSWORD_KEY};
 pub use probe::ProbeService;
 pub use progress::ProgressCache;
 pub use scheduler::{Scheduler, SchedulerCommand};
+pub use update_coordinator::UpdateCoordinator;
 pub use updates::UpdateService;

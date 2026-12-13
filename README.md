@@ -41,13 +41,17 @@ on uninstall.
 ```powershell
 watermelon-cli info
 watermelon-cli add https://example.com/video --quality 1080p
+watermelon-cli download https://example.com/video
+watermelon-cli output
+watermelon-cli output-set --path C:\Downloads\Watermelon
 watermelon-cli probe https://example.com/video
 watermelon-cli search "query" --limit 10
 watermelon-cli jobs
 watermelon-cli tasks --job <job-id>
 watermelon-cli settings
-watermelon-cli settings-set --theme dark --language russian --max-concurrent 4
+watermelon-cli settings-set --theme dark --language russian
 watermelon-cli update-check
+watermelon-cli update
 watermelon-cli diagnostics
 watermelon-cli library
 watermelon-cli tools
@@ -70,26 +74,61 @@ instance owns a data directory; the application and the CLI share it. Every
 operation available in the desktop application is available over the same
 typed channel, so the core can run headless.
 
+`update-check` prints the current update status without touching the network.
+`update` starts the same check-and-install pass the desktop button uses.
+
+## Desktop
+
+The add page has one composer. Pasting a link and pressing **Download now**
+sends one request: the core probes the URL and creates a job with the best
+available quality. **Set options** starts an explicit inspection and reveals the
+quality card; the items card appears only when the source resolves to more than
+one item, such as a playlist. The composer stays centered while the page is
+empty and glides up when options or downloads appear.
+
+Downloads are rendered inside the add page, below the composer. There is no
+separate queue tab: the same jobs, tasks and commands live in one place. The
+sidebar has only **Add** and **Settings**.
+
+Closing the window hides it to the tray. Minimizing does the same. The window
+is never destroyed, so opening it from the tray always restores the same live
+window. Quitting from the tray ends the client; the core keeps working so a
+download is never interrupted by closing a window.
+
+## Settings
+
+Settings apply immediately. Every control sends a patch with only the fields
+the user changed, so two clients cannot overwrite each other's unrelated
+values.
+
+- **Output folder** is a single folder chosen with the system picker. Every new
+  job writes there. Earlier folders stay recorded so artifacts of previous
+  downloads remain addressable.
+- **Proxy** and **Cookies** are switches. While a switch is off, only its header
+  and the switch are visible. Turning it off keeps the endpoint, the bypass
+  list, the stored password and the selected cookie jar, so turning it on again
+  restores the previous configuration.
+- **Logs** opens the data folder that contains the JSONL log files.
+- **Check for updates** checks the application release channel and the toolchain
+  channels in one pass. A found update is installed immediately; there is no
+  confirmation step and no second button.
+
 ## Network
 
 Proxy and cookie configuration is global: it belongs to the network, not to a
-single download. A job stores only download behavior, so a proxy or cookie jar
-changed later applies to the next probe or task without rewriting history.
+single download.
 
-- The proxy is a switch. Turning it off keeps the endpoint, the bypass list and
-  the stored password, so enabling it again restores the previous route. A
-  manual proxy supports `http`, `https`, `socks5` and `socks5h`, optional basic
+- A manual proxy supports `http`, `https`, `socks5` and `socks5h`, optional basic
   authentication and host suffixes that bypass the proxy.
 - The proxy password lives in Windows Credential Manager. Settings carry only
   the fact that a password exists; it never appears in a settings snapshot, a
   job record or a log. Deleting it is an explicit action.
 - The HTTP client used for toolchain downloads and update checks honors the
   same proxy. A saved change rebuilds it immediately.
-- Cookies are a switch over a selected jar. Turning the switch off keeps the
-  selected jar, so enabling it again restores the same cookies. A jar is
-  collected from a browser profile by yt-dlp's own extractor, parsed by the
-  core, encrypted with DPAPI and stored outside the database. Only metadata
-  (source, domains, count, expiry) is kept in SQLite.
+- Cookies are a switch over a selected jar. A jar is collected from a browser
+  profile by yt-dlp's own extractor, parsed by the core, encrypted with DPAPI and
+  stored outside the database. Only metadata (source, domains, count, expiry) is
+  kept in SQLite.
 - A jar is materialized into a temporary file in the data directory for the
   duration of an engine call. The file is removed when the call ends, and
   leftovers from an interrupted process are cleaned at startup.
@@ -101,20 +140,22 @@ changed later applies to the next probe or task without rewriting history.
 The core never sends cookie contents over IPC. The desktop application sees
 only jar metadata and the fact that a proxy password is stored.
 
-## Search
+## Sources
 
-A source is either a URL or a search query. A search is resolved by the engine
-into a manifest of items, and every task then carries the concrete item URL.
-The library records the item URL, not the query, so an entry can be reopened
-and a playlist entry is addressed through its playlist and index.
+The desktop add page accepts a URL. A search remains a first class core source:
+the CLI and any headless client can resolve a query into a manifest, and every
+task then carries the concrete item URL. The library records the item URL, not
+the query, so an entry can be reopened and a playlist entry is addressed through
+its playlist and index.
 
 ## Quality
 
 A probe reports the video heights that actually exist for an item, highest
-first. The add page offers only those heights, and for a mixed selection only
-the heights every selected item has. `best` and `audio` remain abstract
-choices. A flat playlist entry or a search result carries no format metadata,
-so those items download the best available quality per item.
+first. The explicit configuration path offers only those heights, and for a
+mixed selection only the heights every selected item has. `best` and `audio`
+remain abstract choices. A flat playlist entry carries no format metadata, so
+those items download the best available quality per item. The quick download
+path always uses `best`.
 
 ## Behavior
 
@@ -143,6 +184,12 @@ channels at startup and once per hour while it runs: an application update is
 installed silently, and a newer toolchain is installed and activated without
 asking the user. A job keeps the toolchain set it was created with, so an update
 never changes the tools an existing download runs on.
+
+The settings button runs the same pass on demand. When an application update is
+found, the installer is downloaded and verified, the core stops and the
+installer replaces the application files; the new core then installs the
+toolchain on its first maintenance tick. When only the toolchain is outdated, it
+is installed and activated in place without restarting the application.
 
 Every artifact digest is recorded in the manifest and verified again before it
 is unpacked. Python archives and Deno builds are additionally checked against
@@ -182,7 +229,7 @@ the application polls for updates.
 - `core/crates/watermelon-platform` - Windows process and path integration
 - `core/crates/watermelon-toolchain` - live toolchain resolution and installation
 - `core/crates/watermelon-ipc` - framing, server, client
-- `core/crates/watermelon-core` - scheduler, services, API
+- `core/crates/watermelon-core` - scheduler, services, API, update coordination
 - `desktop/` - Avalonia application and CoreClient
 - `installer/` - Inno Setup script
 - `scripts/` - release build and notices

@@ -3,6 +3,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Watermelon.CoreClient;
 using Watermelon.Desktop.Localization;
+using Watermelon.Desktop.Models;
 using Watermelon.Desktop.Services;
 using Watermelon.Ipc.V1;
 
@@ -31,18 +32,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     private int _writeVersion;
     private bool _applying;
     private bool _disposed;
-
-    [ObservableProperty]
-    private uint _maxConcurrentTasks = 3;
-
-    [ObservableProperty]
-    private uint _maxPerHost = 2;
-
-    [ObservableProperty]
-    private uint _materializeWindow = 200;
-
-    [ObservableProperty]
-    private uint _probeMaxItems = 20000;
+    private UpdateStatusDto? _lastUpdate;
 
     [ObservableProperty]
     private bool _autostart;
@@ -52,6 +42,9 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty]
     private SettingOption? _selectedLanguage;
+
+    [ObservableProperty]
+    private string _outputRootPath = string.Empty;
 
     [ObservableProperty]
     private bool _proxyEnabled;
@@ -105,6 +98,12 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     private string _newCookiePath = string.Empty;
 
     [ObservableProperty]
+    private string _updateStatus = string.Empty;
+
+    [ObservableProperty]
+    private bool _isCheckingUpdates;
+
+    [ObservableProperty]
     private string _error = string.Empty;
 
     public SettingsViewModel(CoreHostService host, ThemeService theme)
@@ -127,9 +126,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         _selectedLanguage = Languages[0];
     }
 
-    public ObservableCollection<OutputRootDto> OutputRoots { get; } = new();
-
-    public ObservableCollection<CookieJarDto> CookieJars { get; } = new();
+    public ObservableCollection<CookieJarRow> CookieJars { get; } = new();
 
     public ObservableCollection<SettingOption> Themes { get; }
 
@@ -146,10 +143,6 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         _applying = true;
         try
         {
-            MaxConcurrentTasks = settings.MaxConcurrentTasks;
-            MaxPerHost = settings.MaxPerHost;
-            MaterializeWindow = settings.MaterializeWindow;
-            ProbeMaxItems = settings.ProbeMaxItems;
             Autostart = settings.Autostart;
             SelectedTheme = Find(Themes, settings.Theme);
             SelectedLanguage = Find(Languages, settings.Language);
@@ -179,6 +172,11 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     {
         Relabel(Themes, "settings.theme.");
         Relabel(Languages, "settings.language.");
+        foreach (var jar in CookieJars)
+        {
+            jar.RefreshLocalization();
+        }
+        RenderUpdate();
         base.RefreshLocalization();
     }
 
@@ -201,18 +199,6 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         }
         return options[0];
     }
-
-    partial void OnMaxConcurrentTasksChanged(uint value) =>
-        Persist(new SettingsPatch { MaxConcurrentTasks = value });
-
-    partial void OnMaxPerHostChanged(uint value) =>
-        Persist(new SettingsPatch { MaxPerHost = value });
-
-    partial void OnMaterializeWindowChanged(uint value) =>
-        Persist(new SettingsPatch { MaterializeWindow = value });
-
-    partial void OnProbeMaxItemsChanged(uint value) =>
-        Persist(new SettingsPatch { ProbeMaxItems = value });
 
     partial void OnAutostartChanged(bool value)
     {
@@ -283,15 +269,6 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
             return;
         }
         _ = PersistAsync(new SettingsPatch { Network = BuildNetwork() }, clearPassword: true);
-    }
-
-    private void Persist(SettingsPatch patch)
-    {
-        if (_applying)
-        {
-            return;
-        }
-        _ = PersistAsync(patch);
     }
 
     private void PersistNetwork(string password = "", bool clearPassword = false)
@@ -514,19 +491,23 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     }
 
     [RelayCommand]
-    private async Task UseCookieAsync(CookieJarDto? jar)
+    private async Task UseCookieAsync(CookieJarRow? jar)
     {
         if (jar is null)
         {
             return;
         }
         ActiveCookieJar = jar.Id;
+        foreach (var row in CookieJars)
+        {
+            row.IsActive = row.Id == jar.Id;
+        }
         SetCookiesEnabled(true);
         await PersistAsync(new SettingsPatch { Network = BuildNetwork() });
     }
 
     [RelayCommand]
-    private async Task DeleteCookieAsync(CookieJarDto? jar)
+    private async Task DeleteCookieAsync(CookieJarRow? jar)
     {
         if (jar is null)
         {
@@ -559,6 +540,12 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         }
     }
 
+    /// <summary>
+    /// Reconciles cookie rows by id.
+    ///
+    /// Rows are updated in place instead of being rebuilt, so the button under
+    /// the pointer keeps its visual tree and its press transition.
+    /// </summary>
     private void ApplyCookies(Response response)
     {
         if (response.KindCase != Response.KindOneofCase.Cookies)
@@ -566,28 +553,40 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
             return;
         }
         var list = response.Cookies;
-        CookieJars.Clear();
-        foreach (var jar in list.Jars)
+        var seen = new HashSet<string>();
+        foreach (var dto in list.Jars)
         {
-            CookieJars.Add(jar);
+            seen.Add(dto.Id);
+            var row = CookieJars.FirstOrDefault(item => item.Id == dto.Id);
+            if (row is null)
+            {
+                CookieJars.Add(new CookieJarRow(dto));
+            }
+            else
+            {
+                row.Update(dto);
+            }
+        }
+        for (var index = CookieJars.Count - 1; index >= 0; index--)
+        {
+            if (!seen.Contains(CookieJars[index].Id))
+            {
+                CookieJars.RemoveAt(index);
+            }
         }
         ActiveCookieJar = list.ActiveJarId;
-        CookieStatus = list.Jars.Count == 0
+        CookieStatus = CookieJars.Count == 0
             ? Localizer.Instance["settings.cookies_empty"]
             : string.Empty;
-        if (string.IsNullOrEmpty(list.ActiveJarId))
-        {
-            SetCookiesEnabled(false);
-        }
     }
 
     [RelayCommand]
-    public async Task LoadRootsAsync()
+    public async Task LoadOutputRootAsync()
     {
         try
         {
-            ApplyRoots(Responses.EnsureSuccess(
-                await _host.CallAsync(Requests.OutputRoots(), CancellationToken.None)
+            ApplyOutputRootResponse(Responses.EnsureSuccess(
+                await _host.CallAsync(Requests.OutputRoot(), CancellationToken.None)
                     ));
         }
         catch (Exception error)
@@ -596,9 +595,15 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         }
     }
 
-    /// <summary>Adds an output folder selected through the folder picker.</summary>
+    /// <summary>Applies the output root carried by a snapshot.</summary>
+    public void ApplyOutputRoot(OutputRootDto? root)
+    {
+        OutputRootPath = root?.Path ?? string.Empty;
+    }
+
+    /// <summary>Selects the only output folder through the folder picker.</summary>
     [RelayCommand]
-    private async Task AddRootAsync(string? path)
+    private async Task ChangeOutputRootAsync(string? path)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
@@ -607,8 +612,8 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         Error = string.Empty;
         try
         {
-            ApplyRoots(Responses.EnsureSuccess(
-                await _host.CallAsync(Requests.AddOutputRoot(path), CancellationToken.None)
+            ApplyOutputRootResponse(Responses.EnsureSuccess(
+                await _host.CallAsync(Requests.SetOutputRoot(path), CancellationToken.None)
                     ));
         }
         catch (Exception error)
@@ -617,17 +622,128 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private void ApplyRoots(Response response)
+    private void ApplyOutputRootResponse(Response response)
     {
-        if (response.KindCase != Response.KindOneofCase.OutputRoots)
+        if (response.KindCase == Response.KindOneofCase.OutputRoot)
+        {
+            OutputRootPath = response.OutputRoot.Path;
+        }
+    }
+
+    [RelayCommand]
+    private async Task OpenLogsAsync()
+    {
+        Error = string.Empty;
+        try
+        {
+            Responses.EnsureSuccess(
+                await _host.CallAsync(Requests.OpenLogs(), CancellationToken.None));
+        }
+        catch (Exception error)
+        {
+            Error = error.Message;
+        }
+    }
+
+    /// <summary>
+    /// Starts the update pass.
+    ///
+    /// The core checks and installs in the same pass; the button never asks for
+    /// a confirmation and progress arrives as events.
+    /// </summary>
+    [RelayCommand]
+    private async Task CheckUpdatesAsync()
+    {
+        if (IsCheckingUpdates)
         {
             return;
         }
-        OutputRoots.Clear();
-        foreach (var root in response.OutputRoots.Roots)
+        Error = string.Empty;
+        IsCheckingUpdates = true;
+        try
         {
-            OutputRoots.Add(root);
+            var response = Responses.EnsureSuccess(
+                await _host.CallAsync(Requests.RunUpdates(), CancellationToken.None)
+                    );
+            if (response.KindCase == Response.KindOneofCase.UpdateStatus)
+            {
+                ApplyUpdate(response.UpdateStatus);
+            }
         }
+        catch (Exception error)
+        {
+            IsCheckingUpdates = false;
+            Error = error.Message;
+        }
+    }
+
+    /// <summary>Renders a status pushed by the core.</summary>
+    public void ApplyUpdate(UpdateStatusDto status)
+    {
+        _lastUpdate = status.Clone();
+        RenderUpdate();
+    }
+
+    private void RenderUpdate()
+    {
+        var status = _lastUpdate;
+        if (status is null)
+        {
+            UpdateStatus = string.Empty;
+            IsCheckingUpdates = false;
+            return;
+        }
+
+        IsCheckingUpdates = status.State is "checking" or "downloading_application"
+            or "installing_toolchain" or "restarting";
+
+        var parts = new List<string>();
+        if (status.Application is { } application)
+        {
+            if (!string.IsNullOrEmpty(application.Error))
+            {
+                parts.Add(Localizer.Instance.Format("settings.update_app_error", application.Error));
+            }
+            else if (application.UpdateAvailable)
+            {
+                parts.Add(Localizer.Instance.Format(
+                    "settings.update_app_available",
+                    application.CurrentVersion,
+                    application.AvailableVersion));
+            }
+            else if (!string.IsNullOrEmpty(application.CurrentVersion))
+            {
+                parts.Add(Localizer.Instance.Format(
+                    "settings.update_app_current",
+                    application.CurrentVersion));
+            }
+        }
+        if (status.Toolchain is { } toolchain)
+        {
+            if (!string.IsNullOrEmpty(toolchain.Error))
+            {
+                parts.Add(Localizer.Instance.Format("settings.update_tools_error", toolchain.Error));
+            }
+            else if (!toolchain.Installed)
+            {
+                parts.Add(Localizer.Instance["settings.update_tools_missing"]);
+            }
+            else if (toolchain.UpdateAvailable)
+            {
+                parts.Add(Localizer.Instance.Format(
+                    "settings.update_tools_available",
+                    string.Join(", ", toolchain.ChangedComponents)));
+            }
+            else
+            {
+                parts.Add(Localizer.Instance["settings.update_tools_current"]);
+            }
+        }
+        if (!string.IsNullOrEmpty(status.Error))
+        {
+            parts.Add(status.Error);
+        }
+        UpdateStatus = string.Join("\n", parts);
     }
 
     private void ApplyLanguage(string language)

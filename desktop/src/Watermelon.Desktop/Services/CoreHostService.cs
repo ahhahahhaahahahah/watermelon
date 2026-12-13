@@ -64,10 +64,18 @@ public sealed class CoreHostService : IAsyncDisposable
         ConnectionChanged?.Invoke(true);
     }
 
+    /// <summary>Raised when the core stops so an installer can replace files.</summary>
+    public event Action? ShutdownRequested;
+
     private void OnEvent(Event value)
     {
         if (value.KindCase == Event.KindOneofCase.ShuttingDown)
         {
+            if (value.ShuttingDown.ForUpdate)
+            {
+                ShutdownRequested?.Invoke();
+                return;
+            }
             OnDisconnected("the core is shutting down");
             return;
         }

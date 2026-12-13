@@ -17,7 +17,6 @@ use crate::events::SharedSink;
 pub struct ProbeRequest {
     pub source: JobSource,
     pub options: DownloadOptions,
-    pub max_items: u32,
 }
 
 #[derive(Debug, Clone)]

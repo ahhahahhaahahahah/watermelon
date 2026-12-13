@@ -6,7 +6,6 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::DomainError;
-use crate::ids::OutputRootId;
 
 /// Requested video quality.
 ///
@@ -188,7 +187,6 @@ pub struct DownloadOptions {
     pub retries: u32,
     pub concurrent_fragments: u32,
     pub aria2c: Aria2cOptions,
-    pub output_root_id: Option<OutputRootId>,
 }
 
 impl Default for DownloadOptions {
@@ -210,7 +208,6 @@ impl Default for DownloadOptions {
             retries: 3,
             concurrent_fragments: 1,
             aria2c: Aria2cOptions::default(),
-            output_root_id: None,
         }
     }
 }

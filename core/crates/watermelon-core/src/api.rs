@@ -4,7 +4,8 @@
 //! and application services, and returns a typed response. It never touches a
 //! process or the database directly; all work goes through the core services.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -14,28 +15,29 @@ use tokio::sync::{mpsc, Mutex};
 use tokio_util::sync::CancellationToken;
 use watermelon_application::{build_job, BuildJobParams};
 use watermelon_domain::{
-    render_path, CookieBrowser, CookieJarId, Job, JobId, JobSource, JobState, LibraryEntryId,
-    OutputRoot, OutputRootId, Profile, ProfileId, SafeRelativePath, TemplateContext,
+    render_path, CookieBrowser, CookieJarId, DownloadOptions, Job, JobId, JobSource, JobState,
+    LibraryEntryId, OutputRoot, OutputRootId, ProbeId, Profile, ProfileId, SafeRelativePath,
+    TemplateContext,
 };
 use watermelon_ipc::proto::request;
 use watermelon_ipc::proto::{
     probe_run_request, response, CookieJarListDto, CookiesCollectRequest, CookiesImportRequest,
-    EmptyResponse, ErrorDto, JobDto, JobListDto, LibraryEntryDto, LibraryListDto, LogsDto,
-    NamingPreviewDto, NetworkTestRequest, OutputRootDto, OutputRootListDto, ProbeStartedDto,
-    ProfileListDto, Request, Response, SnapshotDto, SystemInfoDto, TaskDto, TaskListDto,
-    ToolchainListDto,
+    DownloadOptionsDto, EmptyResponse, ErrorDto, JobDto, JobListDto, LibraryEntryDto,
+    LibraryListDto, LogsDto, NamingPreviewDto, NetworkTestRequest, OutputRootDto, ProbeStartedDto,
+    ProfileListDto, QuickDownloadRequest, QuickDownloadStartedDto, Request, Response, SnapshotDto,
+    SystemInfoDto, TaskDto, TaskListDto, ToolchainListDto,
 };
 use watermelon_ipc::{CoreEventBus, RequestHandler};
-use watermelon_ports::{CoreEvent, LogEntry, LogLevel};
+use watermelon_ports::{CoreEvent, CoreWarning, LogEntry, LogLevel};
 use watermelon_toolchain::ToolchainManifest;
 
 use crate::context::CoreContext;
 use crate::mapping;
 use crate::network::{active_jar_id, ProxyPasswordUpdate};
-use crate::probe::ProbeService;
+use crate::probe::{ProbeService, ProbeSession};
 use crate::scheduler::SchedulerCommand;
 use crate::services;
-use crate::updates::UpdateService;
+use crate::update_coordinator::UpdateCoordinator;
 
 const SNAPSHOT_JOBS: u32 = 300;
 const SNAPSHOT_TASKS: u32 = 300;
@@ -46,10 +48,63 @@ pub struct ApiService {
     scheduler: mpsc::Sender<SchedulerCommand>,
     probes: Arc<ProbeService>,
     bus: Arc<CoreEventBus>,
-    updates: Arc<UpdateService>,
+    updates: Arc<UpdateCoordinator>,
     shutdown: CancellationToken,
-    idempotency: Mutex<HashMap<String, JobId>>,
+    idempotency: Mutex<BoundedMap<String, JobId>>,
+    quick_requests: Arc<Mutex<BoundedMap<String, QuickState>>>,
     started_at: Instant,
+}
+
+/// State of one quick download request.
+#[derive(Debug, Clone, Copy)]
+enum QuickState {
+    Probe(ProbeId),
+    Job(JobId),
+}
+
+/// Bounded insertion ordered map.
+///
+/// Idempotency keys live as long as the newest requests; the oldest entry is
+/// evicted when the capacity is reached, so a long running core cannot grow a
+/// map without limit.
+struct BoundedMap<K, V> {
+    order: VecDeque<K>,
+    entries: HashMap<K, V>,
+    capacity: usize,
+}
+
+impl<K, V> BoundedMap<K, V>
+where
+    K: Eq + Hash + Clone,
+{
+    fn new(capacity: usize) -> Self {
+        Self {
+            order: VecDeque::with_capacity(capacity),
+            entries: HashMap::with_capacity(capacity),
+            capacity,
+        }
+    }
+
+    fn get(&self, key: &K) -> Option<&V> {
+        self.entries.get(key)
+    }
+
+    fn insert(&mut self, key: K, value: V) {
+        if !self.entries.contains_key(&key) {
+            self.order.push_back(key.clone());
+        }
+        self.entries.insert(key, value);
+        while self.order.len() > self.capacity {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            }
+        }
+    }
+
+    fn remove(&mut self, key: &K) -> Option<V> {
+        self.order.retain(|item| item != key);
+        self.entries.remove(key)
+    }
 }
 
 impl ApiService {
@@ -58,7 +113,7 @@ impl ApiService {
         scheduler: mpsc::Sender<SchedulerCommand>,
         probes: Arc<ProbeService>,
         bus: Arc<CoreEventBus>,
-        updates: Arc<UpdateService>,
+        updates: Arc<UpdateCoordinator>,
         shutdown: CancellationToken,
     ) -> Self {
         Self {
@@ -68,7 +123,8 @@ impl ApiService {
             bus,
             updates,
             shutdown,
-            idempotency: Mutex::new(HashMap::new()),
+            idempotency: Mutex::new(BoundedMap::new(1024)),
+            quick_requests: Arc::new(Mutex::new(BoundedMap::new(1024))),
             started_at: Instant::now(),
         }
     }
@@ -202,13 +258,18 @@ impl RequestHandler for ApiService {
                         }
                     }
                 }
+                self.context
+                    .events
+                    .publish(CoreEvent::ShuttingDown { for_update: false });
                 let _ = self.scheduler.send(SchedulerCommand::Shutdown).await;
                 self.shutdown.cancel();
                 Self::empty()
             }
             request::Kind::ProbeRun(payload) => self.probe_run(payload).await,
             request::Kind::ProbeCancel(payload) => {
-                let _ = payload;
+                if let Ok(id) = payload.probe_id.parse::<ProbeId>() {
+                    self.probes.cancel(id).await;
+                }
                 Self::empty()
             }
             request::Kind::JobsCreate(payload) => self.jobs_create(payload).await,
@@ -396,16 +457,12 @@ impl RequestHandler for ApiService {
             }
             request::Kind::DiagnosticsExport(_) => self.diagnostics().await,
             request::Kind::ShellOpen(payload) => self.shell_open(payload).await,
-            request::Kind::OutputRootsList(_) => {
-                let roots = self.context.output_roots.list().await.unwrap_or_default();
-                Self::ok(response::Kind::OutputRoots(output_roots_dto(&roots)))
-            }
-            request::Kind::OutputRootsAdd(payload) => self.output_root_add(payload.path).await,
-            request::Kind::UpdateCheck(_) => match self.updates.info().await {
-                Ok(info) => Self::ok(response::Kind::UpdateInfo(info)),
-                Err(error) => Self::error("update.check_failed", error),
-            },
-            request::Kind::UpdateInstall(payload) => self.update_install(payload.version).await,
+            request::Kind::OutputRootGet(_) => self.output_root_get().await,
+            request::Kind::OutputRootSet(payload) => self.output_root_set(payload.path).await,
+            request::Kind::LogsOpen(_) => self.logs_open().await,
+            request::Kind::QuickDownload(payload) => self.quick_download(payload).await,
+            request::Kind::UpdateStatus(_) => self.update_status().await,
+            request::Kind::UpdatesRun(_) => self.updates_run().await,
         }
     }
 }
@@ -473,8 +530,7 @@ impl ApiService {
                     )
                 })
         });
-        let output_root_records = self.context.output_roots.list().await.unwrap_or_default();
-        let output_roots = output_roots_dto(&output_root_records).roots;
+        let output_root = self.active_output_root().await;
 
         let progress = self
             .context
@@ -492,7 +548,7 @@ impl ApiService {
             settings: Some(mapping::settings_to_dto(&settings)),
             profiles: profiles.iter().map(mapping::profile_to_dto).collect(),
             toolchain,
-            output_roots,
+            output_root: output_root.as_ref().map(output_root_dto),
             progress,
         }))
     }
@@ -538,7 +594,7 @@ impl ApiService {
 
         Self::ok(response::Kind::SystemInfo(SystemInfoDto {
             core_version: env!("CARGO_PKG_VERSION").to_string(),
-            protocol_version: "1.0".to_string(),
+            protocol_version: "1.1".to_string(),
             os: self.context.os.clone(),
             data_dir: data_dir.to_string_lossy().to_string(),
             database_size_bytes: database_size,
@@ -579,8 +635,14 @@ impl ApiService {
 
     async fn jobs_create(&self, payload: watermelon_ipc::proto::JobCreateRequest) -> Response {
         if !payload.request_id.is_empty() {
-            if let Some(existing) = self.idempotency.lock().await.get(&payload.request_id) {
-                if let Ok(Some(job)) = self.context.store.get_job(*existing).await {
+            if let Some(existing) = self
+                .idempotency
+                .lock()
+                .await
+                .get(&payload.request_id)
+                .copied()
+            {
+                if let Ok(Some(job)) = self.context.store.get_job(existing).await {
                     let progress = self.context.progress.get(job.id);
                     return Self::ok(response::Kind::Job(mapping::job_to_dto(
                         &job,
@@ -590,7 +652,7 @@ impl ApiService {
             }
         }
 
-        let probe_id = match payload.probe_id.parse() {
+        let probe_id = match payload.probe_id.parse::<ProbeId>() {
             Ok(id) => id,
             Err(_) => return Self::error("request.invalid_id", "probe id is malformed"),
         };
@@ -598,80 +660,32 @@ impl ApiService {
             return Self::error("probe.not_found", "probe session expired or does not exist");
         };
 
-        let profile: Profile = if payload.profile_id.is_empty() {
-            match services::default_profile(&self.context).await {
-                Ok(profile) => profile,
-                Err(error) => return Self::error("store.error", error),
+        match create_job_from_probe(
+            &self.context,
+            &self.scheduler,
+            session,
+            &payload.profile_id,
+            payload.options.as_ref(),
+            &payload.title,
+            &payload.selection,
+        )
+        .await
+        {
+            Ok(job) => {
+                if !payload.request_id.is_empty() {
+                    self.idempotency
+                        .lock()
+                        .await
+                        .insert(payload.request_id, job.id);
+                }
+                let progress = self.context.progress.get(job.id);
+                Self::ok(response::Kind::Job(mapping::job_to_dto(
+                    &job,
+                    progress.as_ref(),
+                )))
             }
-        } else {
-            let Ok(profile_id) = payload.profile_id.parse::<ProfileId>() else {
-                return Self::error("request.invalid_id", "profile id is malformed");
-            };
-            match self.context.profiles.get(profile_id).await {
-                Ok(Some(profile)) => profile,
-                Ok(None) => return Self::error("profile.not_found", "profile does not exist"),
-                Err(error) => return Self::error("store.error", error.to_string()),
-            }
-        };
-
-        let options = payload
-            .options
-            .as_ref()
-            .map(mapping::options_from_dto)
-            .unwrap_or_else(|| profile.options.clone());
-
-        let title = if payload.title.trim().is_empty() {
-            session.title.clone()
-        } else {
-            payload.title.clone()
-        };
-
-        let draft = match build_job(BuildJobParams {
-            source: session.source.clone(),
-            engine_id: session.engine_id.clone(),
-            toolchain_set_id: session
-                .toolchain_set_id
-                .as_deref()
-                .and_then(|set_id| set_id.parse().ok()),
-            profile: &profile,
-            options,
-            output_root_id: None,
-            title,
-            probe_manifest: &session.manifest,
-            selection: &payload.selection,
-            now: Utc::now(),
-        }) {
-            Ok(draft) => draft,
-            Err(error) => return Self::error(error.code(), error.to_string()),
-        };
-
-        let mut job = draft.job;
-        job.state = JobState::Queued;
-
-        if let Err(error) = self.context.store.insert_job(&job, &draft.manifest).await {
-            return Self::error("store.error", error.to_string());
+            Err((code, message)) => Self::error(&code, message),
         }
-        self.context
-            .progress
-            .set_job_total(job.id, draft.manifest.total);
-
-        if !payload.request_id.is_empty() {
-            self.idempotency
-                .lock()
-                .await
-                .insert(payload.request_id, job.id);
-        }
-
-        self.context
-            .events
-            .publish(CoreEvent::JobChanged(job.clone()));
-        self.wake().await;
-
-        let progress = self.context.progress.get(job.id);
-        Self::ok(response::Kind::Job(mapping::job_to_dto(
-            &job,
-            progress.as_ref(),
-        )))
     }
 
     async fn job_command<F>(&self, job_id: String, build: F) -> Response
@@ -891,16 +905,17 @@ impl ApiService {
 
     async fn tools_install(&self) -> Response {
         let context = self.context.clone();
+        let cancel = self.shutdown.clone();
         let events = context.events.clone();
         tokio::spawn(async move {
             let sink_events = events.clone();
             let progress: watermelon_toolchain::ProgressSink =
                 Arc::new(move |step| sink_events.publish(services::install_progress_event(step)));
-            match services::install_toolchain(&context, progress).await {
-                Ok(record) => {
+            match services::install_toolchain(&context, progress, cancel).await {
+                Ok(outcome) => {
                     context.logger.log(
                         LogEntry::new(LogLevel::Info, "toolchain", "toolchain installed")
-                            .field("set_id", record.set_id),
+                            .field("set_id", outcome.record.set_id),
                     );
                 }
                 Err(error) => {
@@ -1118,7 +1133,7 @@ impl ApiService {
             .map(|record| record.set_id);
         let payload = serde_json::json!({
             "core_version": env!("CARGO_PKG_VERSION"),
-            "protocol_version": "1.0",
+            "protocol_version": "1.1",
             "os": self.context.os,
             "arch": std::env::consts::ARCH,
             "data_dir": self.context.data_dir.to_string_lossy(),
@@ -1163,8 +1178,25 @@ impl ApiService {
         }
     }
 
-    async fn output_root_add(&self, path: String) -> Response {
-        let path = std::path::PathBuf::from(&path);
+    async fn active_output_root(&self) -> Option<OutputRoot> {
+        let settings = self.context.settings_snapshot().await;
+        let id = settings.output_root?;
+        self.context.output_roots.get(id).await.ok().flatten()
+    }
+
+    async fn output_root_get(&self) -> Response {
+        match self.active_output_root().await {
+            Some(root) => Self::ok(response::Kind::OutputRoot(output_root_dto(&root))),
+            None => Self::error("output_root.missing", "no output folder is configured"),
+        }
+    }
+
+    /// Selects the only output folder.
+    ///
+    /// The folder record is reused when the same path was used before, so
+    /// artifacts of earlier downloads keep their root reference.
+    async fn output_root_set(&self, path: String) -> Response {
+        let path = std::path::PathBuf::from(path.trim());
         if !path.is_absolute() {
             return Self::error("output_root.invalid", "path must be absolute");
         }
@@ -1173,54 +1205,251 @@ impl ApiService {
         }
         let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
         let existing = self.context.output_roots.list().await.unwrap_or_default();
-        if existing.iter().any(|root| {
+        let root = match existing.into_iter().find(|root| {
             root.path
                 .canonicalize()
                 .unwrap_or_else(|_| root.path.clone())
                 == canonical
         }) {
-            return Self::ok(response::Kind::OutputRoots(output_roots_dto(&existing)));
-        }
-        let root = OutputRoot {
-            id: OutputRootId::new(),
-            path,
-            created_at: Utc::now(),
+            Some(root) => root,
+            None => {
+                let root = OutputRoot {
+                    id: OutputRootId::new(),
+                    path,
+                    created_at: Utc::now(),
+                };
+                if let Err(error) = self.context.output_roots.upsert(&root).await {
+                    return Self::error("store.error", error.to_string());
+                }
+                root
+            }
         };
-        if let Err(error) = self.context.output_roots.upsert(&root).await {
-            return Self::error("store.error", error.to_string());
+
+        let mut settings = self.context.settings_snapshot().await;
+        if settings.output_root != Some(root.id) {
+            settings.output_root = Some(root.id);
+            if let Err(error) = self.context.settings.save(&settings).await {
+                return Self::error("store.error", error.to_string());
+            }
+            let _ = self.context.reload_settings().await;
+            self.context
+                .events
+                .publish(CoreEvent::SettingsChanged(settings));
         }
-        let roots = self.context.output_roots.list().await.unwrap_or_default();
-        Self::ok(response::Kind::OutputRoots(output_roots_dto(&roots)))
+        Self::ok(response::Kind::OutputRoot(output_root_dto(&root)))
     }
 
-    async fn update_install(&self, version: String) -> Response {
-        let installer = match self.updates.download(&version).await {
-            Ok(path) => path,
-            Err(error) => return Self::error("update.download_failed", error),
-        };
-        let _ = self.scheduler.send(SchedulerCommand::Shutdown).await;
-        self.shutdown.cancel();
-        let result = std::process::Command::new(&installer)
-            .arg("/SILENT")
-            .spawn();
-        match result {
-            Ok(_) => Self::empty(),
-            Err(error) => Self::error("update.launch_failed", error.to_string()),
+    async fn logs_open(&self) -> Response {
+        let path = self.context.data_dir.join("logs");
+        match self.context.shell.open(&path) {
+            Ok(()) => Self::empty(),
+            Err(error) => Self::error("logs.open_failed", error),
         }
+    }
+
+    async fn update_status(&self) -> Response {
+        let status = self.updates.status().await;
+        Self::ok(response::Kind::UpdateStatus(mapping::update_status_to_dto(
+            &status,
+        )))
+    }
+
+    async fn updates_run(&self) -> Response {
+        let status = self.updates.run().await;
+        Self::ok(response::Kind::UpdateStatus(mapping::update_status_to_dto(
+            &status,
+        )))
+    }
+
+    /// Starts a download of the whole source with the default options.
+    ///
+    /// The core probes the URL and creates the job itself, so the client sends
+    /// one request and never assembles a probe and a job by hand.
+    async fn quick_download(&self, payload: QuickDownloadRequest) -> Response {
+        let source = JobSource::Url {
+            url: payload.url.trim().to_string(),
+        };
+        if let Err(error) = source.validate() {
+            return Self::error(error.code(), error.to_string());
+        }
+
+        if !payload.request_id.is_empty() {
+            let existing = self
+                .quick_requests
+                .lock()
+                .await
+                .get(&payload.request_id)
+                .copied();
+            if let Some(state) = existing {
+                return match state {
+                    QuickState::Probe(probe_id) => {
+                        Self::ok(response::Kind::QuickDownload(QuickDownloadStartedDto {
+                            probe_id: probe_id.to_string(),
+                            job_id: String::new(),
+                        }))
+                    }
+                    QuickState::Job(job_id) => {
+                        Self::ok(response::Kind::QuickDownload(QuickDownloadStartedDto {
+                            probe_id: String::new(),
+                            job_id: job_id.to_string(),
+                        }))
+                    }
+                };
+            }
+        }
+
+        let (probe_id, completion) = match self
+            .probes
+            .start_for_job(source, DownloadOptions::default())
+            .await
+        {
+            Ok(started) => started,
+            Err(error) => return Self::error(&error, "download could not start"),
+        };
+
+        if !payload.request_id.is_empty() {
+            self.quick_requests
+                .lock()
+                .await
+                .insert(payload.request_id.clone(), QuickState::Probe(probe_id));
+        }
+
+        let context = self.context.clone();
+        let scheduler = self.scheduler.clone();
+        let requests = self.quick_requests.clone();
+        let request_id = payload.request_id;
+        tokio::spawn(async move {
+            let outcome = match completion.await {
+                Ok(outcome) => outcome,
+                Err(_) => {
+                    if !request_id.is_empty() {
+                        requests.lock().await.remove(&request_id);
+                    }
+                    return;
+                }
+            };
+            match outcome {
+                Ok(session) => {
+                    match create_job_from_probe(&context, &scheduler, session, "", None, "", &[])
+                        .await
+                    {
+                        Ok(job) => {
+                            if !request_id.is_empty() {
+                                requests
+                                    .lock()
+                                    .await
+                                    .insert(request_id, QuickState::Job(job.id));
+                            }
+                        }
+                        Err((code, message)) => {
+                            if !request_id.is_empty() {
+                                requests.lock().await.remove(&request_id);
+                            }
+                            context
+                                .events
+                                .publish(CoreEvent::Warning(CoreWarning { code, message }));
+                        }
+                    }
+                }
+                Err(warning) => {
+                    if !request_id.is_empty() {
+                        requests.lock().await.remove(&request_id);
+                    }
+                    context.events.publish(CoreEvent::Warning(warning));
+                }
+            }
+        });
+
+        Self::ok(response::Kind::QuickDownload(QuickDownloadStartedDto {
+            probe_id: probe_id.to_string(),
+            job_id: String::new(),
+        }))
     }
 }
 
-/// Wire form of the configured output roots.
-fn output_roots_dto(roots: &[OutputRoot]) -> OutputRootListDto {
-    OutputRootListDto {
-        roots: roots
-            .iter()
-            .map(|root| OutputRootDto {
-                id: root.id.to_string(),
-                path: root.path.to_string_lossy().to_string(),
-            })
-            .collect(),
+/// Wire form of the configured output root.
+fn output_root_dto(root: &OutputRoot) -> OutputRootDto {
+    OutputRootDto {
+        id: root.id.to_string(),
+        path: root.path.to_string_lossy().to_string(),
     }
+}
+
+/// Creates and queues a job from a finished probe session.
+///
+/// Both the explicit add flow and quick download use this function, so option,
+/// naming and output folder resolution live in one place.
+async fn create_job_from_probe(
+    context: &Arc<CoreContext>,
+    scheduler: &mpsc::Sender<SchedulerCommand>,
+    session: ProbeSession,
+    profile_id: &str,
+    options_dto: Option<&DownloadOptionsDto>,
+    title: &str,
+    selection: &[u32],
+) -> Result<Job, (String, String)> {
+    let profile: Profile = if profile_id.is_empty() {
+        services::default_profile(context)
+            .await
+            .map_err(|error| ("store.error".to_string(), error))?
+    } else {
+        let id = profile_id.parse::<ProfileId>().map_err(|_| {
+            (
+                "request.invalid_id".to_string(),
+                "profile id is malformed".to_string(),
+            )
+        })?;
+        match context.profiles.get(id).await {
+            Ok(Some(profile)) => profile,
+            Ok(None) => {
+                return Err((
+                    "profile.not_found".to_string(),
+                    "profile does not exist".to_string(),
+                ))
+            }
+            Err(error) => return Err(("store.error".to_string(), error.to_string())),
+        }
+    };
+
+    let options = options_dto
+        .map(mapping::options_from_dto)
+        .unwrap_or_else(|| profile.options.clone());
+    let title = if title.trim().is_empty() {
+        session.title.clone()
+    } else {
+        title.to_string()
+    };
+    let output_root_id = context.settings_snapshot().await.output_root;
+
+    let draft = build_job(BuildJobParams {
+        source: session.source.clone(),
+        engine_id: session.engine_id.clone(),
+        toolchain_set_id: session
+            .toolchain_set_id
+            .as_deref()
+            .and_then(|set_id| set_id.parse().ok()),
+        profile: &profile,
+        options,
+        output_root_id,
+        title,
+        probe_manifest: &session.manifest,
+        selection,
+        now: Utc::now(),
+    })
+    .map_err(|error| (error.code().to_string(), error.to_string()))?;
+
+    let mut job = draft.job;
+    job.state = JobState::Queued;
+
+    context
+        .store
+        .insert_job(&job, &draft.manifest)
+        .await
+        .map_err(|error| ("store.error".to_string(), error.to_string()))?;
+    context.progress.set_job_total(job.id, draft.manifest.total);
+    context.events.publish(CoreEvent::JobChanged(job.clone()));
+    let _ = scheduler.send(SchedulerCommand::Wake).await;
+    Ok(job)
 }
 
 /// Free space on the volume that contains the given directory.

@@ -23,6 +23,7 @@ pub use manifest::{
     ToolchainManifest, MANIFEST_FORMAT, MANIFEST_PUBLIC_KEY_B64,
 };
 pub use paths::{ToolchainLayout, ToolchainPathsResolver};
+pub use policy::normalize as normalize_package;
 pub use policy::ToolchainPolicy;
 
 pub use archive::{extract_tar_gz, extract_zip};
