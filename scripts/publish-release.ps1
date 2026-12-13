@@ -60,6 +60,13 @@ New-Item -ItemType Directory -Force -Path $output | Out-Null
 $manifestPath = Join-Path $output 'update-manifest.json'
 Write-JsonFile -Path $manifestPath -Value $manifest -Depth 4
 
+# Release notes travel as a UTF-8 file. A multiline string passed to a native
+# argument is re-quoted by PowerShell and arrives as one malformed argument, so
+# the CLI never sees the note body.
+$notesPath = Join-Path $output 'release-notes.md'
+$notesEncoding = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($notesPath, $Notes, $notesEncoding)
+
 $signingKey = Join-Path $root 'secrets/manifest-signing-key.b64'
 if (-not (Test-Path $signingKey)) { throw "signing key not found: $signingKey" }
 $xtask = Join-Path $root 'target/release/xtask.exe'
@@ -69,8 +76,8 @@ if ($LASTEXITCODE -ne 0) { throw 'manifest signing failed' }
 
 $create = Invoke-GitHubCommand -Gh $gh -CommandArguments @(
     'release', 'create', $tag, $installer, $manifestPath, "$manifestPath.sig",
-    '--title', "Watermelon $Version", '--notes', $Notes, '--latest'
-)
+    '--title', "Watermelon $Version", '--notes-file', $notesPath, '--latest'
+) -IncludeError
 if ($create.ExitCode -ne 0) { throw "release creation failed: $($create.Output)" }
 
 Write-Host "Release $tag published"

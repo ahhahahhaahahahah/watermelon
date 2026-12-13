@@ -40,11 +40,19 @@ function Invoke-GitHubCommand {
     # Native stderr becomes a terminating error under `$ErrorActionPreference =
     # 'Stop'`, so probes that are allowed to fail run with the preference
     # relaxed. The caller reads the exit code instead of catching an exception.
-    param([string]$Gh, [string[]]$CommandArguments)
+    #
+    # A probe discards stderr because a missing release is an expected answer.
+    # A mutating command passes `-IncludeError` so its diagnostic reaches the
+    # caller instead of an empty failure message.
+    param([string]$Gh, [string[]]$CommandArguments, [switch]$IncludeError)
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'SilentlyContinue'
     try {
-        $output = & $Gh @CommandArguments 2>$null
+        $output = if ($IncludeError) {
+            & $Gh @CommandArguments 2>&1
+        } else {
+            & $Gh @CommandArguments 2>$null
+        }
         return @{ ExitCode = $LASTEXITCODE; Output = $output }
     } finally {
         $ErrorActionPreference = $previous
