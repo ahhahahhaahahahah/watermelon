@@ -24,6 +24,10 @@ pub struct ProbeSession {
     pub source: JobSource,
     pub title: String,
     pub manifest: JobManifest,
+    /// Toolchain set that produced the manifest. A job created from this
+    /// session keeps the set, so an update of the active set never changes the
+    /// tools it runs on.
+    pub toolchain_set_id: Option<String>,
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
 }
@@ -84,7 +88,7 @@ impl ProbeService {
             let shared: SharedSink = Arc::new(sink);
 
             let engine_context = match context
-                .engine_context_with_network(&engine_id, cancel)
+                .engine_context_with_network_for(&engine_id, toolchain.as_ref(), cancel)
                 .await
             {
                 Ok(engine_context) => engine_context,
@@ -114,6 +118,7 @@ impl ProbeService {
                         source,
                         title: outcome.title.clone(),
                         manifest: outcome.manifest.clone(),
+                        toolchain_set_id: toolchain.as_ref().map(|state| state.set_id.clone()),
                         created_at: now,
                         expires_at: now + Duration::minutes(SESSION_TTL_MINUTES),
                     };

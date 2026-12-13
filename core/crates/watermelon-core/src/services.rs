@@ -1,6 +1,8 @@
 //! Core services used at startup and by the API.
 
 use chrono::Utc;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 use watermelon_domain::{
     check_version, Capability, JobState, OutputRoot, OutputRootId, Profile, TaskState,
     ToolchainRecord, VersionCompatibility,
@@ -9,6 +11,8 @@ use watermelon_ports::{CoreEvent, CoreWarning, LogEntry, LogLevel};
 use watermelon_toolchain::{InstallProgress, ProgressSink, ToolchainManifest};
 
 use crate::context::{CoreContext, ToolchainState};
+use crate::scheduler::SchedulerCommand;
+use crate::updates::UpdateService;
 
 /// Format of the installer readiness marker.
 ///
@@ -108,7 +112,10 @@ pub fn toolchain_compatibility(
     )
 }
 
-/// Emits the warning for a set that is newer than the validated version.
+/// Logs a set that is newer than the validated version.
+///
+/// The user does not choose tool versions, so this is a diagnostic record, not
+/// a warning that asks for an action.
 fn warn_untested(context: &CoreContext, compatibility: &VersionCompatibility) {
     if !compatibility.is_untested() {
         return;
@@ -122,10 +129,6 @@ fn warn_untested(context: &CoreContext, compatibility: &VersionCompatibility) {
         .field("code", compatibility.code())
         .field("detail", compatibility.message()),
     );
-    context.events.publish(CoreEvent::Warning(CoreWarning {
-        code: compatibility.code().to_string(),
-        message: compatibility.message(),
-    }));
 }
 
 /// Rejects a set below the minimum and warns about a newer one.
@@ -145,12 +148,24 @@ fn check_gate(context: &CoreContext, compatibility: &VersionCompatibility) -> Re
 pub async fn load_active_toolchain(
     context: &CoreContext,
 ) -> Result<Option<ToolchainState>, String> {
-    let Some(record) = context
-        .toolchain_store
-        .active()
-        .await
-        .map_err(|error| error.to_string())?
-    else {
+    let record = match context.toolchain_store.active().await {
+        Ok(record) => record,
+        Err(error) => {
+            // A record written by an older build cannot be activated. It is
+            // treated as absent so the next install replaces it.
+            context.logger.log(
+                LogEntry::new(
+                    LogLevel::Warn,
+                    "toolchain",
+                    "active toolchain record is unreadable",
+                )
+                .field("error", error.to_string()),
+            );
+            clear_ready_marker(context);
+            return Ok(None);
+        }
+    };
+    let Some(record) = record else {
         clear_ready_marker(context);
         return Ok(None);
     };
@@ -185,10 +200,6 @@ pub async fn load_active_toolchain(
             .field("code", compatibility.code())
             .field("detail", compatibility.message()),
         );
-        context.events.publish(CoreEvent::Warning(CoreWarning {
-            code: compatibility.code().to_string(),
-            message: compatibility.message(),
-        }));
         clear_ready_marker(context);
         return Ok(None);
     }
@@ -234,14 +245,9 @@ pub async fn install_toolchain(
         .try_lock()
         .map_err(|_| "toolchain.install_in_progress".to_string())?;
 
-    if let Some(record) = context
-        .toolchain_store
-        .active()
-        .await
-        .map_err(|error| error.to_string())?
-    {
+    if let Ok(Some(record)) = context.toolchain_store.active().await {
         if let Ok(manifest) = serde_json::from_str::<ToolchainManifest>(&record.manifest_json) {
-            match context.toolchain.latest_versions_fresh().await {
+            match context.toolchain.latest_versions().await {
                 Ok(latest) if latest.differs(&manifest).is_empty() => {
                     progress(InstallProgress::HealthChecking);
                     let activated = activate_record(context, record).await?;
@@ -432,41 +438,76 @@ async fn activate_record(
     Ok(activated)
 }
 
-/// Compares the active set with the newest upstream releases.
+/// Resolves an installed toolchain set for a job created with it.
 ///
-/// Returns the component ids that changed. Nothing is downloaded: the check
-/// only reads release metadata, so it is cheap enough to run at startup.
-pub async fn check_toolchain_update(context: &CoreContext) -> Result<Option<Vec<String>>, String> {
-    let Some(record) = context
+/// A job stores the set it was created with. Resolving that set instead of the
+/// active one keeps the tools stable when a newer set is installed.
+pub async fn toolchain_state_for(
+    context: &CoreContext,
+    set_id: &str,
+) -> Result<ToolchainState, String> {
+    let records = context
         .toolchain_store
-        .active()
+        .list()
         .await
-        .map_err(|error| error.to_string())?
-    else {
-        return Ok(None);
-    };
-    let manifest: ToolchainManifest = match serde_json::from_str(&record.manifest_json) {
-        Ok(manifest) => manifest,
-        Err(error) => {
-            context.logger.log(
-                LogEntry::new(
-                    LogLevel::Warn,
-                    "toolchain",
-                    "toolchain record is unreadable",
-                )
-                .field("set_id", record.set_id.clone())
-                .field("error", error.to_string()),
-            );
-            return Ok(None);
-        }
-    };
-    let latest = context.toolchain.latest_versions().await?;
-    let changed = latest.differs(&manifest);
-    Ok(if changed.is_empty() {
-        None
-    } else {
-        Some(changed)
+        .map_err(|error| error.to_string())?;
+    let record = records
+        .into_iter()
+        .find(|record| record.set_id == set_id)
+        .ok_or_else(|| "toolchain.not_installed".to_string())?;
+    let manifest: ToolchainManifest =
+        serde_json::from_str(&record.manifest_json).map_err(|error| error.to_string())?;
+    let compatibility = toolchain_compatibility(context, &manifest);
+    if !compatibility.is_supported() {
+        return Err(format!(
+            "{}: {}",
+            compatibility.code(),
+            compatibility.message()
+        ));
+    }
+    let (paths, capabilities) = context
+        .toolchain
+        .resolver()
+        .resolve(set_id, &manifest)
+        .ok_or_else(|| "toolchain.incomplete".to_string())?;
+    Ok(ToolchainState {
+        set_id: set_id.to_string(),
+        capabilities,
+        paths,
     })
+}
+
+/// Installs a newer application release and stops the core.
+///
+/// The installer is downloaded and verified before the scheduler is asked to
+/// stop, so a network failure never interrupts active downloads. Returns `true`
+/// when the installer was started and the core is shutting down.
+pub async fn apply_application_update(
+    context: &CoreContext,
+    scheduler: &mpsc::Sender<SchedulerCommand>,
+    shutdown: &CancellationToken,
+) -> Result<bool, String> {
+    let updates = UpdateService::new(
+        context.http.clone(),
+        context.logger.clone(),
+        context.data_dir.clone(),
+    );
+    let info = updates.info().await?;
+    if !info.available {
+        return Ok(false);
+    }
+    let installer = updates.download(&info.available_version).await?;
+    let _ = scheduler.send(SchedulerCommand::Shutdown).await;
+    std::process::Command::new(&installer)
+        .arg("/SILENT")
+        .spawn()
+        .map_err(|error| format!("cannot start the installer: {error}"))?;
+    context.logger.log(
+        LogEntry::new(LogLevel::Info, "updates", "installer started")
+            .field("version", info.available_version),
+    );
+    shutdown.cancel();
+    Ok(true)
 }
 
 /// Converts an installation step into a core event.
@@ -530,11 +571,7 @@ pub async fn cleanup_toolchains(context: &CoreContext) -> Result<(), String> {
         .referenced_set_ids()
         .await
         .map_err(|error| error.to_string())?;
-    let active = context
-        .toolchain_store
-        .active()
-        .await
-        .map_err(|error| error.to_string())?;
+    let active = context.toolchain_store.active().await.unwrap_or(None);
 
     let records = context
         .toolchain_store

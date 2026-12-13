@@ -45,6 +45,10 @@ watermelon-cli probe https://example.com/video
 watermelon-cli search "query" --limit 10
 watermelon-cli jobs
 watermelon-cli tasks --job <job-id>
+watermelon-cli settings
+watermelon-cli settings-set --theme dark --language russian --max-concurrent 4
+watermelon-cli update-check
+watermelon-cli diagnostics
 watermelon-cli library
 watermelon-cli tools
 watermelon-cli tools-install
@@ -55,6 +59,8 @@ watermelon-cli cookies-collect --browser chrome
 watermelon-cli cookies-import --path cookies.txt
 watermelon-cli network-test --proxy http://127.0.0.1:8080
 watermelon-cli network-set --proxy socks5h://user:password@127.0.0.1:1080
+watermelon-cli network-set --disable
+watermelon-cli network-set --clear-password
 watermelon-cli logs --lines 200
 watermelon-cli shutdown
 ```
@@ -70,17 +76,20 @@ Proxy and cookie configuration is global: it belongs to the network, not to a
 single download. A job stores only download behavior, so a proxy or cookie jar
 changed later applies to the next probe or task without rewriting history.
 
-- Proxy modes are `disabled` and `manual`. Manual mode supports `http`,
-  `https`, `socks5` and `socks5h`, optional basic authentication and host
-  suffixes that bypass the proxy.
+- The proxy is a switch. Turning it off keeps the endpoint, the bypass list and
+  the stored password, so enabling it again restores the previous route. A
+  manual proxy supports `http`, `https`, `socks5` and `socks5h`, optional basic
+  authentication and host suffixes that bypass the proxy.
 - The proxy password lives in Windows Credential Manager. Settings carry only
   the fact that a password exists; it never appears in a settings snapshot, a
-  job record or a log.
+  job record or a log. Deleting it is an explicit action.
 - The HTTP client used for toolchain downloads and update checks honors the
   same proxy. A saved change rebuilds it immediately.
-- Cookies are collected from a browser profile by yt-dlp's own extractor,
-  parsed by the core, encrypted with DPAPI and stored outside the database.
-  Only metadata (source, domains, count, expiry) is kept in SQLite.
+- Cookies are a switch over a selected jar. Turning the switch off keeps the
+  selected jar, so enabling it again restores the same cookies. A jar is
+  collected from a browser profile by yt-dlp's own extractor, parsed by the
+  core, encrypted with DPAPI and stored outside the database. Only metadata
+  (source, domains, count, expiry) is kept in SQLite.
 - A jar is materialized into a temporary file in the data directory for the
   duration of an engine call. The file is removed when the call ends, and
   leftovers from an interrupted process are cleaned at startup.
@@ -111,10 +120,12 @@ so those items download the best available quality per item.
 
 - Closing the window keeps the core and active downloads running in the tray.
 - Quitting from the tray stops the client; the core keeps working so a download
-  is never interrupted by closing a window. Use `watermelon-cli shutdown` or
-  the Shutdown action to stop the core.
+  is never interrupted by closing a window. Use `watermelon-cli shutdown` to
+  stop the core.
 - Pause keeps partial files so a task can resume; cancel removes staging.
 - A task is complete only after its files are moved and recorded in the library.
+- The library is a core record used for duplicate detection and is available
+  through `watermelon-cli library`; the desktop application does not render it.
 
 ## Toolchain
 
@@ -127,8 +138,11 @@ toolchain moves independently of application releases.
 
 The installer downloads the tools and installs them before the application is
 started. Reinstalling or upgrading skips the download when a ready toolchain is
-already present. The Settings page shows the active set and has an Update tools
-button that resolves and installs a newer set on demand.
+already present. The core checks the application channel and the toolchain
+channels at startup and once per hour while it runs: an application update is
+installed silently, and a newer toolchain is installed and activated without
+asking the user. A job keeps the toolchain set it was created with, so an update
+never changes the tools an existing download runs on.
 
 Every artifact digest is recorded in the manifest and verified again before it
 is unpacked. Python archives and Deno builds are additionally checked against

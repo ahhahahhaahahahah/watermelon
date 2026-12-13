@@ -4,16 +4,18 @@
 //! downloaded, verified and launched; the daemon then shuts down so the
 //! installer can replace files.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use watermelon_domain::default_update_manifest_url;
 use watermelon_ipc::proto::UpdateInfoDto;
 use watermelon_ports::{HttpClient, LogEntry, LogLevel, Logger};
 use watermelon_toolchain::{ManifestSignature, MANIFEST_FORMAT};
 
 const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
+const HASH_CHUNK_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateManifest {
@@ -41,15 +43,13 @@ impl UpdateService {
         }
     }
 
-    /// Fetches and verifies the update manifest.
-    pub async fn check(
-        &self,
-        manifest_url: &str,
-    ) -> Result<(UpdateManifest, Vec<u8>, String), String> {
+    /// Fetches and verifies the update manifest of the compiled release channel.
+    pub async fn check(&self) -> Result<(UpdateManifest, Vec<u8>, String), String> {
+        let manifest_url = default_update_manifest_url();
         let signature_url = format!("{manifest_url}.sig");
         let raw = self
             .http
-            .get_bytes(manifest_url, 1024 * 1024)
+            .get_bytes(&manifest_url, 1024 * 1024)
             .await
             .map_err(|error| error.to_string())?;
         let signature = self
@@ -70,9 +70,9 @@ impl UpdateService {
     }
 
     /// Compares versions and reports availability.
-    pub async fn info(&self, manifest_url: &str) -> Result<UpdateInfoDto, String> {
+    pub async fn info(&self) -> Result<UpdateInfoDto, String> {
         let current = env!("CARGO_PKG_VERSION").to_string();
-        let (manifest, _, _) = self.check(manifest_url).await?;
+        let (manifest, _, _) = self.check().await?;
         let available = compare_versions(&manifest.version, &current);
         Ok(UpdateInfoDto {
             current_version: current,
@@ -85,12 +85,8 @@ impl UpdateService {
     }
 
     /// Downloads and verifies the installer, then returns its path.
-    pub async fn download(
-        &self,
-        manifest_url: &str,
-        expected_version: &str,
-    ) -> Result<PathBuf, String> {
-        let (manifest, _, _) = self.check(manifest_url).await?;
+    pub async fn download(&self, expected_version: &str) -> Result<PathBuf, String> {
+        let (manifest, _, _) = self.check().await?;
         if manifest.version != expected_version {
             return Err(format!(
                 "update manifest version changed: expected {expected_version}, got {}",
@@ -107,12 +103,7 @@ impl UpdateService {
             .await
             .map_err(|error| error.to_string())?;
 
-        let bytes = tokio::fs::read(&target)
-            .await
-            .map_err(|error| error.to_string())?;
-        let mut hasher = Sha256::new();
-        hasher.update(&bytes);
-        let digest = hex::encode(hasher.finalize());
+        let digest = file_sha256(&target).await?;
         if !digest.eq_ignore_ascii_case(&manifest.sha256) {
             let _ = tokio::fs::remove_file(&target).await;
             return Err(format!(
@@ -129,6 +120,28 @@ impl UpdateService {
 
         Ok(target)
     }
+}
+
+/// Hashes a file without loading it into memory.
+async fn file_sha256(path: &Path) -> Result<String, String> {
+    use tokio::io::AsyncReadExt;
+
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; HASH_CHUNK_BYTES];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .await
+            .map_err(|error| error.to_string())?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hex::encode(hasher.finalize()))
 }
 
 /// Returns true when `candidate` is newer than `current`.

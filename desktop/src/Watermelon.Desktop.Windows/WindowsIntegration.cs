@@ -1,18 +1,15 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
-using Windows.Data.Xml.Dom;
-using Windows.UI.Notifications;
 
 namespace Watermelon.Desktop.Windows;
 
 /// <summary>
-/// Windows shell integration: backdrop, dark title bar, toasts and autostart.
+/// Windows shell integration: backdrop, dark title bar and autostart.
 ///
-/// The application supports Windows 10 1809 and newer. Toasts and the process
-/// AUMID exist since 1809; the system backdrop attribute exists since Windows 11
-/// 22H2, so it is applied when the build supports it and the Fluent background
-/// is kept otherwise. The dark title bar uses a different DWM attribute before
-/// Windows 10 2004.
+/// The application supports Windows 10 1809 and newer. The system backdrop
+/// attribute exists since Windows 11 22H2, so it is applied when the build
+/// supports it and the Fluent background is kept otherwise. The dark title bar
+/// uses a different DWM attribute before Windows 10 2004.
 /// </summary>
 public static class WindowsIntegration
 {
@@ -66,45 +63,6 @@ public static class WindowsIntegration
         _ = DwmSetWindowAttribute(window, attribute, ref darkValue, sizeof(int));
     }
 
-    /// <summary>Shows a toast. Failure is not fatal: the tray icon remains.</summary>
-    public static void ShowToast(string title, string message)
-    {
-        if (!IsSupported)
-        {
-            return;
-        }
-        Initialize();
-        try
-        {
-            var content = new XmlDocument();
-            content.LoadXml($"""
-                <toast>
-                  <visual>
-                    <binding template="ToastGeneric">
-                      <text>{Escape(title)}</text>
-                      <text>{Escape(message)}</text>
-                    </binding>
-                  </visual>
-                </toast>
-                """);
-            var notification = new ToastNotification(content);
-            ToastNotificationManager.CreateToastNotifier(AppUserModelId).Show(notification);
-        }
-        catch (Exception)
-        {
-            // Notifications depend on a registered shortcut. The core keeps
-            // running and the tray icon still communicates state.
-        }
-    }
-
-    private static string Escape(string value)
-    {
-        return value
-            .Replace("&", "&amp;", StringComparison.Ordinal)
-            .Replace("<", "&lt;", StringComparison.Ordinal)
-            .Replace(">", "&gt;", StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// Enables or disables starting the desktop application with the user
     /// session. The command points at the application executable, never at the
@@ -126,7 +84,7 @@ public static class WindowsIntegration
         }
         if (enabled)
         {
-            key.SetValue("Watermelon", $"\"{executable}\" --minimized");
+            key.SetValue("Watermelon", $"\"{executable}\"");
         }
         else
         {

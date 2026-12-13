@@ -6,7 +6,7 @@ namespace Watermelon.Desktop.ViewModels;
 public abstract class ViewModelBase : ObservableObject
 {
     /// <summary>Refreshes every computed label after a language change.</summary>
-    public void RefreshLocalization()
+    public virtual void RefreshLocalization()
     {
         OnPropertyChanged(string.Empty);
     }

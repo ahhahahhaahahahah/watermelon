@@ -37,6 +37,7 @@ impl std::fmt::Display for EngineContextError {
     }
 }
 
+#[derive(Clone)]
 pub struct ToolchainState {
     pub set_id: String,
     pub paths: ToolchainPaths,
@@ -95,42 +96,27 @@ impl CoreContext {
         })
     }
 
-    /// Engine execution context for the active toolchain.
-    pub async fn engine_context(
+    /// Execution context built from a resolved toolchain state.
+    fn context_for_state(
         &self,
+        state: &ToolchainState,
         cancel: tokio_util::sync::CancellationToken,
-    ) -> Option<watermelon_engine_api::EngineContext> {
-        let state = self.active_toolchain().await?;
-        Some(EngineContext {
-            paths: state.paths,
-            capabilities: state.capabilities,
+    ) -> EngineContext {
+        EngineContext {
+            paths: state.paths.clone(),
+            capabilities: state.capabilities.clone(),
             process: self.process.clone(),
             fs: self.fs.clone(),
             cancel,
             data_dir: self.data_dir.clone(),
             network: ResolvedNetwork::default(),
             cookies: None,
-        })
+        }
     }
 
-    /// Execution context for a specific engine.
-    ///
-    /// An engine that declares no required capabilities (for example the
-    /// simulation engine) runs without an installed toolchain. Every other
-    /// engine needs the active toolchain and returns `None` without it.
-    pub async fn engine_context_for(
-        &self,
-        engine_id: &EngineId,
-        cancel: tokio_util::sync::CancellationToken,
-    ) -> Option<EngineContext> {
-        if let Some(context) = self.engine_context(cancel.clone()).await {
-            return Some(context);
-        }
-        let engine = self.engines.get(engine_id)?;
-        if !engine.descriptor().required_capabilities.is_empty() {
-            return None;
-        }
-        Some(EngineContext {
+    /// Context used by an engine that declares no required capabilities.
+    fn simulation_context(&self, cancel: tokio_util::sync::CancellationToken) -> EngineContext {
+        EngineContext {
             paths: ToolchainPaths {
                 set_id: "simulation".to_string(),
                 python: PathBuf::new(),
@@ -149,21 +135,51 @@ impl CoreContext {
             data_dir: self.data_dir.clone(),
             network: ResolvedNetwork::default(),
             cookies: None,
-        })
+        }
     }
 
-    /// Engine context with the current proxy and cookie jar attached.
+    /// Execution context for a specific engine and toolchain set.
     ///
-    /// Resolution happens per call, so a proxy or jar changed in Settings
-    /// applies to the next probe or task without restarting the core.
-    pub async fn engine_context_with_network(
+    /// A job keeps the set it was created with, so a toolchain update never
+    /// changes the tools an existing job runs on. An engine that declares no
+    /// required capabilities (for example the simulation engine) runs without an
+    /// installed toolchain; every other engine returns `None` when the set is
+    /// missing.
+    pub fn engine_context_for_state(
+        &self,
+        engine_id: &EngineId,
+        state: Option<&ToolchainState>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Option<EngineContext> {
+        if let Some(state) = state {
+            return Some(self.context_for_state(state, cancel));
+        }
+        let engine = self.engines.get(engine_id)?;
+        if !engine.descriptor().required_capabilities.is_empty() {
+            return None;
+        }
+        Some(self.simulation_context(cancel))
+    }
+
+    /// Execution context for a specific engine on the active toolchain.
+    pub async fn engine_context_for(
         &self,
         engine_id: &EngineId,
         cancel: tokio_util::sync::CancellationToken,
+    ) -> Option<EngineContext> {
+        let state = self.active_toolchain().await;
+        self.engine_context_for_state(engine_id, state.as_ref(), cancel)
+    }
+
+    /// Engine context for a specific toolchain set with the network attached.
+    pub async fn engine_context_with_network_for(
+        &self,
+        engine_id: &EngineId,
+        state: Option<&ToolchainState>,
+        cancel: tokio_util::sync::CancellationToken,
     ) -> Result<EngineContext, EngineContextError> {
         let mut context = self
-            .engine_context_for(engine_id, cancel)
-            .await
+            .engine_context_for_state(engine_id, state, cancel)
             .ok_or(EngineContextError::MissingToolchain)?;
         context.network = self
             .network

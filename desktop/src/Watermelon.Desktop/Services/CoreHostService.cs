@@ -6,39 +6,69 @@ namespace Watermelon.Desktop.Services;
 /// <summary>
 /// Owns the connection to the core and exposes typed operations.
 ///
-/// The service keeps the last snapshot and raises events on the UI thread. It
-/// reconnects when the core restarts and asks for a fresh snapshot afterwards.
+/// The service keeps the last snapshot and reconnects when the core restarts. A
+/// successful reconnection requests a fresh snapshot, so events missed while the
+/// connection was down are recovered without a permanent status indicator in the
+/// shell.
 /// </summary>
 public sealed class CoreHostService : IAsyncDisposable
 {
+    private static readonly TimeSpan ReconnectDelay = TimeSpan.FromSeconds(2);
+
     private readonly CoreHost _host = new();
+    private readonly CancellationTokenSource _lifetime = new();
     private CoreConnection? _client;
+    private CancellationTokenSource? _reconnect;
+    private bool _disposed;
 
     public event Action<Event>? EventReceived;
 
     public event Action<SnapshotDto>? SnapshotReceived;
 
-    public event Action<string>? StatusChanged;
-
-    public SnapshotDto? Snapshot { get; private set; }
+    /// <summary>True after a successful connection, false when it is lost.</summary>
+    public event Action<bool>? ConnectionChanged;
 
     public string DataDirectory => _host.DataDirectory;
 
     public async Task ConnectAsync(CancellationToken cancellationToken)
     {
-        StatusChanged?.Invoke("connecting");
-        _client = await _host.ConnectAsync(cancellationToken).ConfigureAwait(false);
-        _client.EventReceived += OnEvent;
-        _client.Disconnected += OnDisconnected;
-        StatusChanged?.Invoke("connected");
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            _lifetime.Token);
+        try
+        {
+            await ConnectCoreAsync(linked.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            // The first connection can fail while the core is still starting.
+            // The reconnect loop takes over so the shell recovers without a
+            // restart.
+            ConnectionChanged?.Invoke(false);
+            _ = ScheduleReconnectAsync();
+            throw;
+        }
+    }
+
+    private async Task ConnectCoreAsync(CancellationToken cancellationToken)
+    {
+        var client = await _host.ConnectAsync(cancellationToken).ConfigureAwait(false);
+        client.EventReceived += OnEvent;
+        client.Disconnected += OnDisconnected;
+        _client = client;
         await RefreshSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        ConnectionChanged?.Invoke(true);
     }
 
     private void OnEvent(Event value)
     {
         if (value.KindCase == Event.KindOneofCase.ShuttingDown)
         {
-            StatusChanged?.Invoke("disconnected");
+            OnDisconnected("the core is shutting down");
             return;
         }
         EventReceived?.Invoke(value);
@@ -46,7 +76,63 @@ public sealed class CoreHostService : IAsyncDisposable
 
     private void OnDisconnected(string reason)
     {
-        StatusChanged?.Invoke("disconnected");
+        ConnectionChanged?.Invoke(false);
+        _ = ScheduleReconnectAsync();
+    }
+
+    /// <summary>
+    /// Reconnects after a lost connection.
+    ///
+    /// The core may still be restarting, so every attempt is independent: the
+    /// host either finds the pipe or starts a new daemon, and a failed attempt
+    /// waits for the next one. Only one reconnect loop exists at a time.
+    /// </summary>
+    private async Task ScheduleReconnectAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+        _reconnect?.Cancel();
+        var reconnect = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _reconnect = reconnect;
+        try
+        {
+            while (!reconnect.IsCancellationRequested)
+            {
+                await Task.Delay(ReconnectDelay, reconnect.Token).ConfigureAwait(false);
+                DetachClient();
+                try
+                {
+                    await _host.ReconnectAsync(reconnect.Token).ConfigureAwait(false);
+                    await ConnectCoreAsync(reconnect.Token).ConfigureAwait(false);
+                    return;
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (Exception)
+                {
+                    // The core is still starting; the next attempt runs after
+                    // the delay.
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private void DetachClient()
+    {
+        if (_client is null)
+        {
+            return;
+        }
+        _client.EventReceived -= OnEvent;
+        _client.Disconnected -= OnDisconnected;
+        _client = null;
     }
 
     public async Task<SnapshotDto> RefreshSnapshotAsync(CancellationToken cancellationToken)
@@ -54,7 +140,6 @@ public sealed class CoreHostService : IAsyncDisposable
         var response = Responses.EnsureSuccess(
             await Client.CallAsync(Requests.Snapshot(), cancellationToken).ConfigureAwait(false));
         var snapshot = response.Snapshot;
-        Snapshot = snapshot;
         SnapshotReceived?.Invoke(snapshot);
         return snapshot;
     }
@@ -69,12 +154,12 @@ public sealed class CoreHostService : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (_client is not null)
-        {
-            _client.EventReceived -= OnEvent;
-            _client.Disconnected -= OnDisconnected;
-        }
+        _disposed = true;
+        _lifetime.Cancel();
+        _reconnect?.Cancel();
+        _reconnect?.Dispose();
+        DetachClient();
         await _host.DisposeAsync().ConfigureAwait(false);
-        _client = null;
+        _lifetime.Dispose();
     }
 }

@@ -14,9 +14,8 @@ use tokio::sync::{mpsc, Mutex};
 use tokio_util::sync::CancellationToken;
 use watermelon_application::{build_job, BuildJobParams};
 use watermelon_domain::{
-    render_path, AppSettings, CookieBrowser, CookieJarId, Job, JobId, JobSource, JobState,
-    LibraryEntryId, OutputRoot, OutputRootId, Profile, ProfileId, SafeRelativePath,
-    TemplateContext,
+    render_path, CookieBrowser, CookieJarId, Job, JobId, JobSource, JobState, LibraryEntryId,
+    OutputRoot, OutputRootId, Profile, ProfileId, SafeRelativePath, TemplateContext,
 };
 use watermelon_ipc::proto::request;
 use watermelon_ipc::proto::{
@@ -326,7 +325,7 @@ impl RequestHandler for ApiService {
                     &settings,
                 )))
             }
-            request::Kind::SettingsUpdate(payload) => self.settings_update(payload).await,
+            request::Kind::SettingsPatch(payload) => self.settings_patch(payload).await,
             request::Kind::ProfilesList(_) => {
                 let profiles = self.context.profiles.list().await.unwrap_or_default();
                 Self::ok(response::Kind::Profiles(ProfileListDto {
@@ -399,24 +398,13 @@ impl RequestHandler for ApiService {
             request::Kind::ShellOpen(payload) => self.shell_open(payload).await,
             request::Kind::OutputRootsList(_) => {
                 let roots = self.context.output_roots.list().await.unwrap_or_default();
-                Self::ok(response::Kind::OutputRoots(OutputRootListDto {
-                    roots: roots
-                        .iter()
-                        .map(|root| OutputRootDto {
-                            id: root.id.to_string(),
-                            path: root.path.to_string_lossy().to_string(),
-                        })
-                        .collect(),
-                }))
+                Self::ok(response::Kind::OutputRoots(output_roots_dto(&roots)))
             }
             request::Kind::OutputRootsAdd(payload) => self.output_root_add(payload.path).await,
-            request::Kind::UpdateCheck(_) => {
-                let settings = self.context.settings_snapshot().await;
-                match self.updates.info(&settings.update_manifest_url).await {
-                    Ok(info) => Self::ok(response::Kind::UpdateInfo(info)),
-                    Err(error) => Self::error("update.check_failed", error),
-                }
-            }
+            request::Kind::UpdateCheck(_) => match self.updates.info().await {
+                Ok(info) => Self::ok(response::Kind::UpdateInfo(info)),
+                Err(error) => Self::error("update.check_failed", error),
+            },
             request::Kind::UpdateInstall(payload) => self.update_install(payload.version).await,
         }
     }
@@ -485,18 +473,8 @@ impl ApiService {
                     )
                 })
         });
-        let output_roots = self
-            .context
-            .output_roots
-            .list()
-            .await
-            .unwrap_or_default()
-            .iter()
-            .map(|root| OutputRootDto {
-                id: root.id.to_string(),
-                path: root.path.to_string_lossy().to_string(),
-            })
-            .collect();
+        let output_root_records = self.context.output_roots.list().await.unwrap_or_default();
+        let output_roots = output_roots_dto(&output_root_records).roots;
 
         let progress = self
             .context
@@ -651,11 +629,9 @@ impl ApiService {
         let draft = match build_job(BuildJobParams {
             source: session.source.clone(),
             engine_id: session.engine_id.clone(),
-            toolchain_set_id: self
-                .context
-                .active_toolchain()
-                .await
-                .map(|state| state.set_id)
+            toolchain_set_id: session
+                .toolchain_set_id
+                .as_deref()
                 .and_then(|set_id| set_id.parse().ok()),
             profile: &profile,
             options,
@@ -834,15 +810,15 @@ impl ApiService {
         }
     }
 
-    async fn settings_update(
+    async fn settings_patch(
         &self,
-        payload: watermelon_ipc::proto::SettingsUpdateRequest,
+        payload: watermelon_ipc::proto::SettingsPatchRequest,
     ) -> Response {
-        let Some(dto) = payload.settings else {
-            return Self::error("request.empty_payload", "settings are missing");
+        let Some(patch) = payload.patch else {
+            return Self::error("request.empty_payload", "settings patch is missing");
         };
-        let mut settings: AppSettings = mapping::settings_from_dto(&dto);
-        if let Err(error) = settings.validate() {
+        let mut settings = self.context.settings_snapshot().await;
+        if let Err(error) = mapping::apply_settings_patch(&mut settings, &patch) {
             return Self::error(error.code(), error.to_string());
         }
         let password = if payload.clear_proxy_password {
@@ -1080,7 +1056,10 @@ impl ApiService {
             .collect(engine.as_ref(), &engine_context, browser, profile)
             .await
         {
-            Ok(_) => self.cookies_response().await,
+            Ok(_) => {
+                self.publish_settings().await;
+                self.cookies_response().await
+            }
             Err(error) => Self::error("cookies.collect_failed", error),
         }
     }
@@ -1095,7 +1074,10 @@ impl ApiService {
             .import(&self.context.fs, payload.path.trim())
             .await
         {
-            Ok(_) => self.cookies_response().await,
+            Ok(_) => {
+                self.publish_settings().await;
+                self.cookies_response().await
+            }
             Err(error) => Self::error("cookies.import_failed", error),
         }
     }
@@ -1105,9 +1087,21 @@ impl ApiService {
             return Self::error("request.invalid_id", "cookie jar id is malformed");
         };
         match self.context.network.delete(id).await {
-            Ok(()) => self.cookies_response().await,
+            Ok(()) => {
+                self.publish_settings().await;
+                self.cookies_response().await
+            }
             Err(error) => Self::error("cookies.delete_failed", error),
         }
+    }
+
+    /// Publishes the stored settings so every client sees a change made by a
+    /// cookie operation that also updates the selection.
+    async fn publish_settings(&self) {
+        let settings = self.context.settings_snapshot().await;
+        self.context
+            .events
+            .publish(CoreEvent::SettingsChanged(settings));
     }
 
     async fn diagnostics(&self) -> Response {
@@ -1177,6 +1171,16 @@ impl ApiService {
         if let Err(error) = std::fs::create_dir_all(&path) {
             return Self::error("output_root.invalid", error.to_string());
         }
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+        let existing = self.context.output_roots.list().await.unwrap_or_default();
+        if existing.iter().any(|root| {
+            root.path
+                .canonicalize()
+                .unwrap_or_else(|_| root.path.clone())
+                == canonical
+        }) {
+            return Self::ok(response::Kind::OutputRoots(output_roots_dto(&existing)));
+        }
         let root = OutputRoot {
             id: OutputRootId::new(),
             path,
@@ -1186,24 +1190,11 @@ impl ApiService {
             return Self::error("store.error", error.to_string());
         }
         let roots = self.context.output_roots.list().await.unwrap_or_default();
-        Self::ok(response::Kind::OutputRoots(OutputRootListDto {
-            roots: roots
-                .iter()
-                .map(|root| OutputRootDto {
-                    id: root.id.to_string(),
-                    path: root.path.to_string_lossy().to_string(),
-                })
-                .collect(),
-        }))
+        Self::ok(response::Kind::OutputRoots(output_roots_dto(&roots)))
     }
 
     async fn update_install(&self, version: String) -> Response {
-        let settings = self.context.settings_snapshot().await;
-        let installer = match self
-            .updates
-            .download(&settings.update_manifest_url, &version)
-            .await
-        {
+        let installer = match self.updates.download(&version).await {
             Ok(path) => path,
             Err(error) => return Self::error("update.download_failed", error),
         };
@@ -1216,6 +1207,19 @@ impl ApiService {
             Ok(_) => Self::empty(),
             Err(error) => Self::error("update.launch_failed", error.to_string()),
         }
+    }
+}
+
+/// Wire form of the configured output roots.
+fn output_roots_dto(roots: &[OutputRoot]) -> OutputRootListDto {
+    OutputRootListDto {
+        roots: roots
+            .iter()
+            .map(|root| OutputRootDto {
+                id: root.id.to_string(),
+                path: root.path.to_string_lossy().to_string(),
+            })
+            .collect(),
     }
 }
 

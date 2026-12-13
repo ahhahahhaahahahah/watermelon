@@ -32,8 +32,6 @@
         <TextBlock Grid.Row="1" Grid.Column="3" Text="{Binding DatabaseSize}" Classes="mono" />
         <TextBlock Grid.Row="2" Grid.Column="0" Text="{loc:Loc diagnostics.free}" Classes="caption" />
         <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding FreeDisk}" Classes="mono" />
-        <TextBlock Grid.Row="2" Grid.Column="2" Text="{loc:Loc diagnostics.toolchain}" Classes="caption" />
-        <TextBlock Grid.Row="2" Grid.Column="3" Text="{Binding ToolchainState}" Classes="mono" />
       </Grid>
     </Border>
 

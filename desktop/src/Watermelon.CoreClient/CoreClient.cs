@@ -37,9 +37,6 @@ public sealed class CoreConnection : IAsyncDisposable
     /// <summary>Raised when the connection is closed by the core.</summary>
     public event Action<string>? Disconnected;
 
-    /// <summary>Sequence number of the last received event.</summary>
-    public ulong LastEventSeq { get; private set; }
-
     /// <summary>Opens a connection and performs the protocol handshake.</summary>
     public static async Task<CoreConnection> ConnectAsync(string pipeName, CancellationToken cancellationToken)
     {
@@ -125,7 +122,6 @@ public sealed class CoreConnection : IAsyncDisposable
                         completion?.TrySetResult(frame.Response);
                         break;
                     case Frame.KindOneofCase.Event:
-                        LastEventSeq = frame.Event.Seq;
                         EventReceived?.Invoke(frame.Event);
                         break;
                 }

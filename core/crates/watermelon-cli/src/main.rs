@@ -11,10 +11,11 @@ use watermelon_ipc::client::IpcClient;
 use watermelon_ipc::pipe::pipe_name;
 use watermelon_ipc::proto::{
     event, probe_event_dto, probe_run_request, request, CookieJarIdRequest, CookiesCollectRequest,
-    CookiesImportRequest, DownloadOptionsDto, EmptyResponse, JobListRequest, LibraryRecentRequest,
-    LogsTailRequest, NetworkProxyDto, NetworkTestRequest, ProbeRunRequest, Request, Response,
-    SearchSourceDto, SettingsGetRequest, SystemInfoRequest, TaskListRequest, ToolsActivateRequest,
-    ToolsCheckRequest, ToolsInstallRequest, ToolsListRequest,
+    CookiesImportRequest, DiagnosticsExportRequest, DownloadOptionsDto, EmptyResponse,
+    JobListRequest, LibraryRecentRequest, LogsTailRequest, NetworkProxyDto, NetworkTestRequest,
+    ProbeRunRequest, Request, Response, SearchSourceDto, SettingsGetRequest, SettingsPatchRequest,
+    SystemInfoRequest, TaskListRequest, ToolsActivateRequest, ToolsCheckRequest,
+    ToolsInstallRequest, ToolsListRequest, UpdateCheckRequest,
 };
 
 #[derive(Parser, Debug)]
@@ -71,6 +72,27 @@ enum Command {
     },
     /// Prints the current settings.
     Settings,
+    /// Updates individual settings.
+    SettingsSet {
+        #[arg(long)]
+        max_concurrent: Option<u32>,
+        #[arg(long)]
+        max_per_host: Option<u32>,
+        #[arg(long)]
+        materialize_window: Option<u32>,
+        #[arg(long)]
+        probe_max_items: Option<u32>,
+        #[arg(long)]
+        theme: Option<String>,
+        #[arg(long)]
+        language: Option<String>,
+        #[arg(long)]
+        autostart: Option<bool>,
+    },
+    /// Checks the release channel for a newer application version.
+    UpdateCheck,
+    /// Prints the diagnostics payload.
+    Diagnostics,
     /// Lists installed toolchain sets.
     Tools,
     /// Installs the newest toolchain resolved from the upstream channels.
@@ -134,6 +156,9 @@ enum Command {
         /// Proxy password when the URL does not carry one.
         #[arg(long, default_value = "")]
         password: String,
+        /// Deletes the stored proxy password.
+        #[arg(long)]
+        clear_password: bool,
     },
     /// Requests a graceful shutdown.
     Shutdown,
@@ -249,6 +274,59 @@ async fn run(arguments: Arguments) -> Result<(), String> {
             )
             .await?,
         )?,
+        Command::SettingsSet {
+            max_concurrent,
+            max_per_host,
+            materialize_window,
+            probe_max_items,
+            theme,
+            language,
+            autostart,
+        } => {
+            let patch = watermelon_ipc::proto::SettingsPatch {
+                max_concurrent_tasks: max_concurrent,
+                max_per_host,
+                materialize_window,
+                probe_max_items,
+                autostart,
+                theme,
+                language,
+                ..Default::default()
+            };
+            render(
+                call(
+                    &client,
+                    Request {
+                        kind: Some(request::Kind::SettingsPatch(SettingsPatchRequest {
+                            patch: Some(patch),
+                            proxy_password: String::new(),
+                            clear_proxy_password: false,
+                        })),
+                    },
+                )
+                .await?,
+            )?
+        }
+        Command::UpdateCheck => render(
+            call(
+                &client,
+                Request {
+                    kind: Some(request::Kind::UpdateCheck(UpdateCheckRequest {})),
+                },
+            )
+            .await?,
+        )?,
+        Command::Diagnostics => render(
+            call(
+                &client,
+                Request {
+                    kind: Some(request::Kind::DiagnosticsExport(
+                        DiagnosticsExportRequest {},
+                    )),
+                },
+            )
+            .await?,
+        )?,
         Command::Tools => render(
             call(
                 &client,
@@ -338,6 +416,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
             cookie_jar,
             disable_cookies,
             password,
+            clear_password,
         } => {
             let response = call(
                 &client,
@@ -346,7 +425,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
                 },
             )
             .await?;
-            let mut settings = match response.kind {
+            let settings = match response.kind {
                 Some(watermelon_ipc::proto::response::Kind::Settings(settings)) => settings,
                 Some(watermelon_ipc::proto::response::Kind::Error(error)) => {
                     return Err(format!("{}: {}", error.code, error.message));
@@ -356,10 +435,8 @@ async fn run(arguments: Arguments) -> Result<(), String> {
             let mut network = settings.network.unwrap_or_default();
             let mut proxy_dto = network.proxy.unwrap_or_default();
             let mut password_value = password;
-            let mut clear_password = false;
             if disable {
                 proxy_dto.mode = "disabled".to_string();
-                clear_password = true;
             } else if !proxy.trim().is_empty() {
                 let Some((endpoint, embedded)) = ProxyEndpoint::from_url(&proxy) else {
                     return Err("invalid proxy url".to_string());
@@ -394,18 +471,19 @@ async fn run(arguments: Arguments) -> Result<(), String> {
             if !impersonate.is_empty() {
                 network.impersonate = impersonate;
             }
-            settings.network = Some(network);
+            let patch = watermelon_ipc::proto::SettingsPatch {
+                network: Some(network),
+                ..Default::default()
+            };
             render(
                 call(
                     &client,
                     Request {
-                        kind: Some(request::Kind::SettingsUpdate(
-                            watermelon_ipc::proto::SettingsUpdateRequest {
-                                settings: Some(settings),
-                                proxy_password: password_value,
-                                clear_proxy_password: clear_password,
-                            },
-                        )),
+                        kind: Some(request::Kind::SettingsPatch(SettingsPatchRequest {
+                            patch: Some(patch),
+                            proxy_password: password_value,
+                            clear_proxy_password: clear_password,
+                        })),
                     },
                 )
                 .await?,
@@ -625,19 +703,14 @@ fn render(response: Response) -> Result<(), String> {
             println!("probe_max_items      {}", settings.probe_max_items);
             println!("theme                {}", settings.theme);
             println!("language             {}", settings.language);
-            println!("notifications        {}", settings.notifications_enabled);
-            println!("minimize_to_tray     {}", settings.minimize_to_tray);
             println!("autostart            {}", settings.autostart);
-            println!("update_manifest      {}", settings.update_manifest_url);
-            println!("check_toolchain      {}", settings.check_toolchain_on_start);
-            println!("keep_toolchain_sets  {}", settings.keep_toolchain_sets);
-            println!("log_retention_days   {}", settings.log_retention_days);
             if let Some(network) = &settings.network {
                 println!("cookie_mode          {}", network.cookie_mode);
                 println!("cookie_jar_id        {}", network.cookie_jar_id);
                 println!("impersonate          {}", network.impersonate);
                 if let Some(proxy) = &network.proxy {
                     println!("proxy_mode           {}", proxy.mode);
+                    println!("proxy_has_password   {}", proxy.has_password);
                     if !proxy.host.is_empty() {
                         println!(
                             "proxy_endpoint       {}://{}:{}",
@@ -680,6 +753,16 @@ fn render(response: Response) -> Result<(), String> {
             } else {
                 println!("failed: {}", test.error);
             }
+            Ok(())
+        }
+        Some(watermelon_ipc::proto::response::Kind::UpdateInfo(info)) => {
+            println!("current   {}", info.current_version);
+            println!("available {}", info.available_version);
+            println!("update    {}", info.available);
+            Ok(())
+        }
+        Some(watermelon_ipc::proto::response::Kind::Diagnostics(payload)) => {
+            println!("{}", payload.payload);
             Ok(())
         }
         Some(watermelon_ipc::proto::response::Kind::Tools(list)) => {

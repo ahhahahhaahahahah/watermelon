@@ -11,7 +11,6 @@
       </ResourceDictionary.MergedDictionaries>
       <conv:EqualsConverter x:Key="Equals" />
       <conv:NotEmptyConverter x:Key="NotEmpty" />
-      <conv:EmptyConverter x:Key="Empty" />
       <conv:ZeroConverter x:Key="Zero" />
     </ResourceDictionary>
   </Application.Resources>

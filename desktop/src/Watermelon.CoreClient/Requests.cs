@@ -19,11 +19,6 @@ public static class Requests
         SystemInfo = new SystemInfoRequest(),
     };
 
-    public static Request Shutdown(bool pauseActive) => new()
-    {
-        SystemShutdown = new SystemShutdownRequest { PauseActive = pauseActive },
-    };
-
     public static Request Probe(string url, DownloadOptionsDto options) => new()
     {
         ProbeRun = new ProbeRunRequest { Url = url, Options = options },
@@ -78,45 +73,17 @@ public static class Requests
 
     public static Request RetryFailed(string jobId) => new() { JobsRetryFailed = new JobIdRequest { JobId = jobId } };
 
-    public static Request RetryTask(string taskId) => new() { TasksRetry = new TaskIdRequest { TaskId = taskId } };
-
-    public static Request CancelTask(string taskId) => new() { TasksCancel = new TaskIdRequest { TaskId = taskId } };
-
-    public static Request LibrarySearch(string query, uint offset, uint limit) => new()
-    {
-        LibrarySearch = new LibrarySearchRequest { Query = query, Offset = offset, Limit = limit },
-    };
-
-    public static Request LibraryRecent(uint limit) => new()
-    {
-        LibraryRecent = new LibraryRecentRequest { Limit = limit },
-    };
-
-    public static Request LibraryOpen(string entryId) => new()
-    {
-        LibraryOpen = new LibraryIdRequest { EntryId = entryId },
-    };
-
-    public static Request LibraryReveal(string entryId) => new()
-    {
-        LibraryReveal = new LibraryIdRequest { EntryId = entryId },
-    };
-
-    public static Request LibraryDelete(string entryId, bool deleteFiles) => new()
-    {
-        LibraryDelete = new LibraryIdRequest { EntryId = entryId, DeleteFiles = deleteFiles },
-    };
-
     public static Request Settings() => new() { SettingsGet = new SettingsGetRequest() };
 
-    public static Request UpdateSettings(
-        SettingsDto settings,
+    /// <summary>Sends a partial settings update.</summary>
+    public static Request SettingsPatch(
+        SettingsPatch patch,
         string proxyPassword,
         bool clearProxyPassword) => new()
     {
-        SettingsUpdate = new SettingsUpdateRequest
+        SettingsPatch = new SettingsPatchRequest
         {
-            Settings = settings,
+            Patch = patch,
             ProxyPassword = proxyPassword,
             ClearProxyPassword = clearProxyPassword,
         },
@@ -144,33 +111,6 @@ public static class Requests
         NetworkTest = new NetworkTestRequest { Proxy = proxy, Password = password },
     };
 
-    public static Request Profiles() => new() { ProfilesList = new ProfilesListRequest() };
-
-    public static Request UpsertProfile(ProfileDto profile) => new()
-    {
-        ProfilesUpsert = new ProfileUpsertRequest { Profile = profile },
-    };
-
-    public static Request DeleteProfile(string profileId) => new()
-    {
-        ProfilesDelete = new ProfileIdRequest { ProfileId = profileId },
-    };
-
-    public static Request NamingPreview(NamingTemplatesDto templates, Dictionary<string, string> fields, uint index)
-    {
-        var request = new NamingPreviewRequest { Templates = templates, Index = index };
-        foreach (var (key, value) in fields)
-        {
-            request.Fields[key] = value;
-        }
-        return new Request { NamingPreview = request };
-    }
-
-    public static Request Tools() => new() { ToolsList = new ToolsListRequest() };
-
-    /// <summary>Resolves and installs the newest toolchain from upstream.</summary>
-    public static Request InstallTools() => new() { ToolsInstall = new ToolsInstallRequest() };
-
     public static Request Logs(uint lines) => new() { LogsTail = new LogsTailRequest { Lines = lines } };
 
     public static Request Diagnostics() => new() { DiagnosticsExport = new DiagnosticsExportRequest() };
@@ -180,12 +120,5 @@ public static class Requests
     public static Request AddOutputRoot(string path) => new()
     {
         OutputRootsAdd = new OutputRootAddRequest { Path = path },
-    };
-
-    public static Request UpdateCheck() => new() { UpdateCheck = new UpdateCheckRequest() };
-
-    public static Request UpdateInstall(string version) => new()
-    {
-        UpdateInstall = new UpdateInstallRequest { Version = version },
     };
 }

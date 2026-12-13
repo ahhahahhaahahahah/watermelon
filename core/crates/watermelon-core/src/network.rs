@@ -14,7 +14,7 @@ use tokio::sync::{Mutex, RwLock};
 
 use watermelon_domain::{
     AppSettings, CookieBrowser, CookieJar, CookieJarId, CookieJarSource, CookieMode,
-    NetworkSettings, ParsedCookieJar, ProxyEndpoint, ProxyMode,
+    NetworkSettings, ParsedCookieJar, ProxyEndpoint,
 };
 use watermelon_engine_api::{Engine, EngineContext};
 use watermelon_infrastructure::NetworkState;
@@ -221,11 +221,20 @@ impl NetworkService {
     ///
     /// The `has_password` flag is derived from the vault, not from the client
     /// request, so the UI can never claim a password exists when it does not.
+    /// Turning the proxy off keeps the stored password: the switch disables the
+    /// route, it does not destroy a credential the user may need again.
     pub async fn apply(
         &self,
         mut network: NetworkSettings,
         update: ProxyPasswordUpdate,
     ) -> Result<NetworkSettings, String> {
+        // A rejected configuration must not leave the vault half-applied, so
+        // the previous secret is restored when validation fails.
+        let previous = self
+            .secrets
+            .get(PROXY_PASSWORD_KEY)
+            .await
+            .map_err(|error| error.to_string())?;
         match &update {
             ProxyPasswordUpdate::Unchanged => {}
             ProxyPasswordUpdate::Set(value) => {
@@ -248,27 +257,21 @@ impl NetworkService {
             .await
             .map_err(|error| error.to_string())?
             .is_some();
-        let password_present = match update {
-            ProxyPasswordUpdate::Set(_) => true,
-            ProxyPasswordUpdate::Clear => false,
-            ProxyPasswordUpdate::Unchanged => stored,
-        };
-
-        if network.proxy.mode == ProxyMode::Disabled {
-            if stored {
-                self.secrets
-                    .delete(PROXY_PASSWORD_KEY)
-                    .await
-                    .map_err(|error| error.to_string())?;
-            }
-            if let Some(endpoint) = &mut network.proxy.endpoint {
-                endpoint.has_password = false;
-            }
-        } else if let Some(endpoint) = &mut network.proxy.endpoint {
-            endpoint.has_password = password_present && endpoint.username.is_some();
+        if let Some(endpoint) = &mut network.proxy.endpoint {
+            endpoint.has_password = stored && endpoint.username.is_some();
         }
 
-        network.validate().map_err(|error| error.to_string())?;
+        if let Err(error) = network.validate() {
+            match previous {
+                Some(value) => {
+                    let _ = self.secrets.set(PROXY_PASSWORD_KEY, &value).await;
+                }
+                None => {
+                    let _ = self.secrets.delete(PROXY_PASSWORD_KEY).await;
+                }
+            }
+            return Err(error.to_string());
+        }
         Ok(network)
     }
 
@@ -283,7 +286,7 @@ impl NetworkService {
         password: Option<&str>,
     ) -> ProxyTest {
         let stored = if password.is_none() {
-            let saved = self.settings().await.proxy.active().cloned();
+            let saved = self.settings().await.proxy.endpoint.clone();
             let matches_saved = match (endpoint, saved.as_ref()) {
                 (Some(test), Some(saved)) => test.same_target(saved),
                 _ => false,

@@ -7,6 +7,7 @@ pub mod api;
 pub mod context;
 pub mod engine_registry;
 pub mod events;
+pub mod maintenance;
 pub mod mapping;
 pub mod network;
 pub mod probe;

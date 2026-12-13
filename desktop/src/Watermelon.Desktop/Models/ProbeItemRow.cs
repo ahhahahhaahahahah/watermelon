@@ -65,7 +65,7 @@ public sealed partial class ProbeItemRow : ObservableObject
             }
             if (AlreadyDownloaded)
             {
-                parts.Add(Localization.Localizer.Instance["add.already_in_library"]);
+                parts.Add(Localization.Localizer.Instance["add.already_downloaded"]);
             }
             return string.Join("  ·  ", parts);
         }

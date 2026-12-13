@@ -66,7 +66,6 @@ message Request {
     LibraryIdRequest library_reveal = 22;
     LibraryIdRequest library_open = 23;
     SettingsGetRequest settings_get = 24;
-    SettingsUpdateRequest settings_update = 25;
     ProfilesListRequest profiles_list = 26;
     ProfileUpsertRequest profiles_upsert = 27;
     ProfileIdRequest profiles_delete = 28;
@@ -88,6 +87,7 @@ message Request {
     CookiesCollectRequest cookies_collect = 44;
     CookiesImportRequest cookies_import = 45;
     CookieJarIdRequest cookies_delete = 46;
+    SettingsPatchRequest settings_patch = 47;
   }
 }
 
@@ -160,8 +160,20 @@ message LibraryIdRequest {
 
 message SettingsGetRequest {}
 
-message SettingsUpdateRequest {
-  SettingsDto settings = 1;
+message SettingsPatch {
+  optional uint32 max_concurrent_tasks = 1;
+  optional uint32 max_per_host = 2;
+  optional uint32 materialize_window = 3;
+  optional uint32 probe_max_items = 4;
+  optional bool autostart = 5;
+  optional string theme = 6;
+  optional string language = 7;
+  /// Full network configuration. Present when any network field changed.
+  NetworkSettingsDto network = 8;
+}
+
+message SettingsPatchRequest {
+  SettingsPatch patch = 1;
   /// New proxy password. Empty leaves the stored value untouched.
   string proxy_password = 2;
   bool clear_proxy_password = 3;
@@ -428,20 +440,11 @@ message SettingsDto {
   uint32 max_per_host = 2;
   uint32 materialize_window = 3;
   uint32 probe_max_items = 4;
-  bool notifications_enabled = 5;
-  bool minimize_to_tray = 6;
   bool autostart = 7;
   string theme = 8;
   string language = 9;
-  reserved 10;
-  string update_manifest_url = 11;
-  bool check_updates_on_start = 12;
-  uint32 keep_toolchain_sets = 13;
-  uint32 log_retention_days = 14;
-  string default_output_root_id = 15;
   NetworkSettingsDto network = 16;
-  /// Checks the upstream release channels for a newer toolchain on start.
-  bool check_toolchain_on_start = 17;
+  reserved 5, 6, 10, 11, 12, 13, 14, 15, 17;
 }
 
 message NetworkProxyDto {

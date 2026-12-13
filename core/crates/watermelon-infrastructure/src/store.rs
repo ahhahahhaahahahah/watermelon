@@ -1050,7 +1050,12 @@ impl ToolchainStore for SqliteStore {
         let mut records = Vec::new();
         for row in rows {
             let raw = row.map_err(db_error)?;
-            records.push(deserialize::<ToolchainRecord>(&raw)?);
+            // A record written by an older build may not match the current
+            // shape. Skipping it keeps the remaining sets usable; the row can
+            // still be removed by its set id.
+            if let Ok(record) = deserialize::<ToolchainRecord>(&raw) {
+                records.push(record);
+            }
         }
         Ok(records)
     }

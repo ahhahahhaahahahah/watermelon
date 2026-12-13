@@ -1,6 +1,7 @@
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
+using Watermelon.Desktop.Localization;
 using Watermelon.Desktop.ViewModels;
 
 namespace Watermelon.Desktop.Views;
@@ -37,13 +38,37 @@ public partial class SettingsView : UserControl
         }
         var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = "Cookies",
+            Title = Localizer.Instance["settings.cookies"],
             AllowMultiple = false,
             FileTypeFilter = CookieFileTypes,
         });
         if (files.Count > 0 && DataContext is SettingsViewModel viewModel)
         {
             viewModel.NewCookiePath = files[0].Path.LocalPath;
+        }
+    }
+
+    /// <summary>
+    /// Adds an output folder chosen by the user.
+    ///
+    /// The folder picker is the only way to add a root: the page never accepts a
+    /// typed path, so a root always points at a directory the user selected.
+    /// </summary>
+    private async void OnBrowseOutputRoot(object? sender, RoutedEventArgs e)
+    {
+        var top = TopLevel.GetTopLevel(this);
+        if (top is null)
+        {
+            return;
+        }
+        var folders = await top.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = Localizer.Instance["settings.output_roots"],
+            AllowMultiple = false,
+        });
+        if (folders.Count > 0 && DataContext is SettingsViewModel viewModel)
+        {
+            await viewModel.AddRootCommand.ExecuteAsync(folders[0].Path.LocalPath);
         }
     }
 }

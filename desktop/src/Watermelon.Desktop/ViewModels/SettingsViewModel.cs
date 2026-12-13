@@ -9,29 +9,28 @@ using Watermelon.Ipc.V1;
 namespace Watermelon.Desktop.ViewModels;
 
 /// <summary>
-/// Settings page: typed limits, appearance, language, folders, network,
-/// download tools and application updates.
+/// Settings page.
 ///
-/// Validation happens in the core; the page shows the returned error code and
-/// keeps the previous settings untouched. Secrets are write-only: the page
-/// receives only the fact that a password exists, never the value.
+/// Every control applies its value immediately. The page sends a settings patch
+/// carrying only the fields the user changed, so two clients cannot overwrite
+/// each other's unrelated settings and internal values never travel through the
+/// UI. Validation stays in the core: a rejected patch is shown and the page
+/// reloads the stored state, so a control never keeps a value the core refused.
 ///
-/// The toolchain is not configured with a URL: the core resolves the newest
-/// release of every tool from its upstream channel. The page only triggers the
-/// update and renders the progress the core reports.
+/// Proxy and cookies are switches over the same stored configuration. Turning a
+/// switch off keeps the endpoint and the selected jar, so enabling it again
+/// restores the previous configuration.
 /// </summary>
-public sealed partial class SettingsViewModel : ViewModelBase
+public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
 {
     private static readonly char[] BypassSeparators = { ',', ';' };
 
     private readonly CoreHostService _host;
     private readonly ThemeService _themeService;
-
-    // Fields the settings page does not edit are still round-tripped: a save
-    // must never reset a value that another page or the core owns.
-    private uint _keepToolchainSets = 3;
-    private uint _logRetentionDays = 14;
-    private string _defaultOutputRootId = string.Empty;
+    private readonly SemaphoreSlim _persist = new(1, 1);
+    private int _writeVersion;
+    private bool _applying;
+    private bool _disposed;
 
     [ObservableProperty]
     private uint _maxConcurrentTasks = 3;
@@ -46,43 +45,16 @@ public sealed partial class SettingsViewModel : ViewModelBase
     private uint _probeMaxItems = 20000;
 
     [ObservableProperty]
-    private bool _notificationsEnabled = true;
-
-    [ObservableProperty]
-    private bool _minimizeToTray = true;
-
-    [ObservableProperty]
     private bool _autostart;
 
     [ObservableProperty]
-    private bool _checkUpdates = true;
+    private SettingOption? _selectedTheme;
 
     [ObservableProperty]
-    private bool _checkToolchain = true;
+    private SettingOption? _selectedLanguage;
 
     [ObservableProperty]
-    private string _theme = "system";
-
-    [ObservableProperty]
-    private string _language = "system";
-
-    [ObservableProperty]
-    private string _updateManifestUrl = string.Empty;
-
-    [ObservableProperty]
-    private string _status = string.Empty;
-
-    [ObservableProperty]
-    private string _error = string.Empty;
-
-    [ObservableProperty]
-    private string _newFolder = string.Empty;
-
-    [ObservableProperty]
-    private string _updateInfo = string.Empty;
-
-    [ObservableProperty]
-    private string _proxyMode = "disabled";
+    private bool _proxyEnabled;
 
     [ObservableProperty]
     private string _proxyScheme = "http";
@@ -115,7 +87,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
     private string _impersonate = string.Empty;
 
     [ObservableProperty]
-    private string _cookieMode = "disabled";
+    private bool _cookiesEnabled;
 
     [ObservableProperty]
     private string _activeCookieJar = string.Empty;
@@ -133,171 +105,317 @@ public sealed partial class SettingsViewModel : ViewModelBase
     private string _newCookiePath = string.Empty;
 
     [ObservableProperty]
-    private string _toolchainSetId = string.Empty;
-
-    [ObservableProperty]
-    private string _toolchainHealth = string.Empty;
-
-    [ObservableProperty]
-    private string _toolchainCapabilities = string.Empty;
-
-    [ObservableProperty]
-    private string _toolchainStage = string.Empty;
-
-    [ObservableProperty]
-    private double _toolchainProgress;
-
-    [ObservableProperty]
-    private bool _isToolchainUpdating;
-
-    [ObservableProperty]
-    private string _toolchainStatus = string.Empty;
+    private string _error = string.Empty;
 
     public SettingsViewModel(CoreHostService host, ThemeService theme)
     {
         _host = host;
         _themeService = theme;
+        Themes = new ObservableCollection<SettingOption>
+        {
+            new("system", Localizer.Instance["settings.theme.system"]),
+            new("light", Localizer.Instance["settings.theme.light"]),
+            new("dark", Localizer.Instance["settings.theme.dark"]),
+        };
+        Languages = new ObservableCollection<SettingOption>
+        {
+            new("system", Localizer.Instance["settings.language.system"]),
+            new("english", Localizer.Instance["settings.language.english"]),
+            new("russian", Localizer.Instance["settings.language.russian"]),
+        };
+        _selectedTheme = Themes[0];
+        _selectedLanguage = Languages[0];
     }
 
     public ObservableCollection<OutputRootDto> OutputRoots { get; } = new();
 
     public ObservableCollection<CookieJarDto> CookieJars { get; } = new();
 
-    public string[] Themes { get; } = { "system", "light", "dark" };
+    public ObservableCollection<SettingOption> Themes { get; }
 
-    public string[] Languages { get; } = { "system", "english", "russian" };
-
-    public string[] ProxyModes { get; } = { "disabled", "manual" };
+    public ObservableCollection<SettingOption> Languages { get; }
 
     public string[] ProxySchemes { get; } = { "http", "https", "socks5", "socks5h" };
-
-    public string[] CookieModes { get; } = { "disabled", "jar" };
 
     public string[] Browsers { get; } =
         { "chrome", "edge", "firefox", "brave", "chromium", "opera", "vivaldi" };
 
-    public bool IsProxyManual => ProxyMode == "manual";
-
-    public bool HasToolchain => !string.IsNullOrEmpty(ToolchainSetId);
-
-    partial void OnProxyModeChanged(string value)
-    {
-        OnPropertyChanged(nameof(IsProxyManual));
-    }
-
-    partial void OnToolchainSetIdChanged(string value)
-    {
-        OnPropertyChanged(nameof(HasToolchain));
-    }
-
+    /// <summary>Applies a settings snapshot received from the core.</summary>
     public void Apply(SettingsDto settings)
     {
-        MaxConcurrentTasks = settings.MaxConcurrentTasks;
-        MaxPerHost = settings.MaxPerHost;
-        MaterializeWindow = settings.MaterializeWindow;
-        ProbeMaxItems = settings.ProbeMaxItems;
-        _keepToolchainSets = settings.KeepToolchainSets;
-        _logRetentionDays = settings.LogRetentionDays;
-        _defaultOutputRootId = settings.DefaultOutputRootId;
-        NotificationsEnabled = settings.NotificationsEnabled;
-        MinimizeToTray = settings.MinimizeToTray;
-        Autostart = settings.Autostart;
-        CheckUpdates = settings.CheckUpdatesOnStart;
-        CheckToolchain = settings.CheckToolchainOnStart;
-        Theme = string.IsNullOrEmpty(settings.Theme) ? "system" : settings.Theme;
-        Language = string.IsNullOrEmpty(settings.Language) ? "system" : settings.Language;
-        UpdateManifestUrl = settings.UpdateManifestUrl;
-        var network = settings.Network;
-        if (network is not null)
-        {
-            CookieMode = string.IsNullOrEmpty(network.CookieMode) ? "disabled" : network.CookieMode;
-            ActiveCookieJar = network.CookieJarId;
-            Impersonate = network.Impersonate;
-            var proxy = network.Proxy;
-            if (proxy is not null)
-            {
-                ProxyMode = string.IsNullOrEmpty(proxy.Mode) ? "disabled" : proxy.Mode;
-                ProxyScheme = string.IsNullOrEmpty(proxy.Scheme) ? "http" : proxy.Scheme;
-                ProxyHost = proxy.Host;
-                ProxyPort = proxy.Port == 0 ? 8080 : proxy.Port;
-                ProxyUsername = proxy.Username;
-                ProxyHasPassword = proxy.HasPassword;
-                ProxyBypass = string.Join(", ", proxy.Bypass);
-            }
-        }
-        ProxyPassword = string.Empty;
-        ClearProxyPassword = false;
-        ApplyLanguage(Language);
-    }
-
-    [RelayCommand]
-    private async Task SaveAsync()
-    {
-        Error = string.Empty;
+        _applying = true;
         try
         {
-            var network = new NetworkSettingsDto
+            MaxConcurrentTasks = settings.MaxConcurrentTasks;
+            MaxPerHost = settings.MaxPerHost;
+            MaterializeWindow = settings.MaterializeWindow;
+            ProbeMaxItems = settings.ProbeMaxItems;
+            Autostart = settings.Autostart;
+            SelectedTheme = Find(Themes, settings.Theme);
+            SelectedLanguage = Find(Languages, settings.Language);
+            var network = settings.Network ?? new NetworkSettingsDto();
+            var proxy = network.Proxy ?? new NetworkProxyDto();
+            ProxyEnabled = proxy.Mode == "manual";
+            ProxyScheme = string.IsNullOrEmpty(proxy.Scheme) ? "http" : proxy.Scheme;
+            ProxyHost = proxy.Host;
+            ProxyPort = proxy.Port == 0 ? 8080 : proxy.Port;
+            ProxyUsername = proxy.Username;
+            ProxyHasPassword = proxy.HasPassword;
+            ProxyBypass = string.Join(", ", proxy.Bypass);
+            CookiesEnabled = network.CookieMode == "jar";
+            ActiveCookieJar = network.CookieJarId;
+            Impersonate = network.Impersonate;
+            ProxyPassword = string.Empty;
+            ClearProxyPassword = false;
+        }
+        finally
+        {
+            _applying = false;
+        }
+        ApplyLanguage(SelectedLanguage?.Value ?? "system");
+    }
+
+    public override void RefreshLocalization()
+    {
+        Relabel(Themes, "settings.theme.");
+        Relabel(Languages, "settings.language.");
+        base.RefreshLocalization();
+    }
+
+    private static void Relabel(IEnumerable<SettingOption> options, string prefix)
+    {
+        foreach (var option in options)
+        {
+            option.Label = Localizer.Instance[prefix + option.Value];
+        }
+    }
+
+    private static SettingOption Find(ObservableCollection<SettingOption> options, string value)
+    {
+        foreach (var option in options)
+        {
+            if (option.Value == value)
             {
-                Proxy = new NetworkProxyDto
-                {
-                    Mode = ProxyMode,
-                    Scheme = ProxyScheme,
-                    Host = ProxyHost.Trim(),
-                    Port = ProxyPort,
-                    Username = ProxyUsername.Trim(),
-                    HasPassword = ProxyHasPassword,
-                },
-                CookieMode = CookieMode,
-                CookieJarId = ActiveCookieJar,
-                Impersonate = Impersonate.Trim(),
-            };
-            foreach (var entry in ProxyBypass.Split(
-                         BypassSeparators,
-                         StringSplitOptions.RemoveEmptyEntries))
-            {
-                var trimmed = entry.Trim();
-                if (trimmed.Length > 0)
-                {
-                    network.Proxy.Bypass.Add(trimmed);
-                }
+                return option;
             }
-            var settings = new SettingsDto
-            {
-                MaxConcurrentTasks = MaxConcurrentTasks,
-                MaxPerHost = MaxPerHost,
-                MaterializeWindow = MaterializeWindow,
-                ProbeMaxItems = ProbeMaxItems,
-                NotificationsEnabled = NotificationsEnabled,
-                MinimizeToTray = MinimizeToTray,
-                Autostart = Autostart,
-                CheckUpdatesOnStart = CheckUpdates,
-                CheckToolchainOnStart = CheckToolchain,
-                KeepToolchainSets = _keepToolchainSets,
-                LogRetentionDays = _logRetentionDays,
-                DefaultOutputRootId = _defaultOutputRootId,
-                Theme = Theme,
-                Language = Language,
-                UpdateManifestUrl = UpdateManifestUrl,
-                Network = network,
-            };
+        }
+        return options[0];
+    }
+
+    partial void OnMaxConcurrentTasksChanged(uint value) =>
+        Persist(new SettingsPatch { MaxConcurrentTasks = value });
+
+    partial void OnMaxPerHostChanged(uint value) =>
+        Persist(new SettingsPatch { MaxPerHost = value });
+
+    partial void OnMaterializeWindowChanged(uint value) =>
+        Persist(new SettingsPatch { MaterializeWindow = value });
+
+    partial void OnProbeMaxItemsChanged(uint value) =>
+        Persist(new SettingsPatch { ProbeMaxItems = value });
+
+    partial void OnAutostartChanged(bool value)
+    {
+        if (_applying)
+        {
+            return;
+        }
+        _ = PersistAutostartAsync(value);
+    }
+
+    partial void OnSelectedThemeChanged(SettingOption? value)
+    {
+        if (value is null)
+        {
+            return;
+        }
+        _themeService.Apply(value.Value);
+        if (_applying)
+        {
+            return;
+        }
+        _ = PersistAsync(new SettingsPatch { Theme = value.Value });
+    }
+
+    partial void OnSelectedLanguageChanged(SettingOption? value)
+    {
+        if (value is null)
+        {
+            return;
+        }
+        ApplyLanguage(value.Value);
+        if (_applying)
+        {
+            return;
+        }
+        _ = PersistAsync(new SettingsPatch { Language = value.Value });
+    }
+
+    partial void OnProxyEnabledChanged(bool value) => PersistNetwork();
+
+    partial void OnCookiesEnabledChanged(bool value) => PersistNetwork();
+
+    partial void OnProxySchemeChanged(string value) => PersistNetwork();
+
+    partial void OnProxyHostChanged(string value) => PersistNetwork();
+
+    partial void OnProxyPortChanged(uint value) => PersistNetwork();
+
+    partial void OnProxyUsernameChanged(string value) => PersistNetwork();
+
+    partial void OnProxyBypassChanged(string value) => PersistNetwork();
+
+    partial void OnImpersonateChanged(string value) => PersistNetwork();
+
+    partial void OnProxyPasswordChanged(string value)
+    {
+        if (_applying || string.IsNullOrEmpty(value))
+        {
+            return;
+        }
+        _ = PersistAsync(new SettingsPatch { Network = BuildNetwork() }, value);
+    }
+
+    partial void OnClearProxyPasswordChanged(bool value)
+    {
+        if (_applying || !value)
+        {
+            return;
+        }
+        _ = PersistAsync(new SettingsPatch { Network = BuildNetwork() }, clearPassword: true);
+    }
+
+    private void Persist(SettingsPatch patch)
+    {
+        if (_applying)
+        {
+            return;
+        }
+        _ = PersistAsync(patch);
+    }
+
+    private void PersistNetwork(string password = "", bool clearPassword = false)
+    {
+        if (_applying)
+        {
+            return;
+        }
+        _ = PersistAsync(new SettingsPatch { Network = BuildNetwork() }, password, clearPassword);
+    }
+
+    private async Task PersistAutostartAsync(bool value)
+    {
+        var applied = await PersistAsync(new SettingsPatch { Autostart = value });
+        if (applied)
+        {
+            Windows.WindowsIntegration.SetAutostart(value);
+        }
+    }
+
+    /// <summary>
+    /// Sends a patch and applies the returned snapshot.
+    ///
+    /// Patches are serialized and only the newest response is applied: a slow
+    /// answer to an older patch must not overwrite a value the user changed
+    /// afterwards. A rejected patch reloads the stored state.
+    /// </summary>
+    private async Task<bool> PersistAsync(
+        SettingsPatch patch,
+        string password = "",
+        bool clearPassword = false)
+    {
+        if (_disposed)
+        {
+            return false;
+        }
+        var version = Interlocked.Increment(ref _writeVersion);
+        Error = string.Empty;
+        var acquired = false;
+        try
+        {
+            await _persist.WaitAsync();
+            acquired = true;
             var response = Responses.EnsureSuccess(
                 await _host.CallAsync(
-                        Requests.UpdateSettings(settings, ProxyPassword, ClearProxyPassword),
+                        Requests.SettingsPatch(patch, password, clearPassword),
                         CancellationToken.None)
-                    .ConfigureAwait(false));
-            if (response.KindCase == Response.KindOneofCase.Settings)
+                    );
+            if (version == _writeVersion && response.KindCase == Response.KindOneofCase.Settings)
             {
-                Apply(response.Settings);
+                await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(
+                    () => Apply(response.Settings));
             }
-            _themeService.Apply(Theme);
-            ApplyLanguage(Language);
-            Windows.WindowsIntegration.SetAutostart(Autostart);
-            Status = Localizer.Instance["settings.saved"];
+            return true;
         }
         catch (Exception error)
         {
-            Error = error.Message;
+            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => Error = error.Message);
+            await ReloadAsync();
+            return false;
         }
+        finally
+        {
+            if (acquired && !_disposed)
+            {
+                _persist.Release();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reloads the stored settings after a rejected patch.
+    ///
+    /// A newer patch may already be queued, so the reload is skipped when the
+    /// write generation moved on.
+    /// </summary>
+    private async Task ReloadAsync()
+    {
+        var version = _writeVersion;
+        try
+        {
+            var response = Responses.EnsureSuccess(
+                await _host.CallAsync(Requests.Settings(), CancellationToken.None)
+                    );
+            if (version == _writeVersion && response.KindCase == Response.KindOneofCase.Settings)
+            {
+                await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(
+                    () => Apply(response.Settings));
+            }
+        }
+        catch (Exception error)
+        {
+            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => Error = error.Message);
+        }
+    }
+
+    private NetworkSettingsDto BuildNetwork()
+    {
+        var proxy = new NetworkProxyDto
+        {
+            Mode = ProxyEnabled ? "manual" : "disabled",
+            Scheme = ProxyScheme,
+            Host = ProxyHost.Trim(),
+            Port = ProxyPort,
+            Username = ProxyUsername.Trim(),
+            HasPassword = ProxyHasPassword,
+        };
+        foreach (var entry in ProxyBypass.Split(
+                     BypassSeparators,
+                     StringSplitOptions.RemoveEmptyEntries))
+        {
+            var trimmed = entry.Trim();
+            if (trimmed.Length > 0)
+            {
+                proxy.Bypass.Add(trimmed);
+            }
+        }
+        return new NetworkSettingsDto
+        {
+            Proxy = proxy,
+            CookieMode = CookiesEnabled ? "jar" : "disabled",
+            CookieJarId = ActiveCookieJar,
+            Impersonate = Impersonate.Trim(),
+        };
     }
 
     [RelayCommand]
@@ -319,7 +437,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
                 await _host.CallAsync(
                         Requests.NetworkTest(proxy, ProxyPassword),
                         CancellationToken.None)
-                    .ConfigureAwait(false));
+                    );
             if (response.KindCase == Response.KindOneofCase.NetworkTest)
             {
                 var test = response.NetworkTest;
@@ -342,7 +460,7 @@ public sealed partial class SettingsViewModel : ViewModelBase
         {
             ApplyCookies(Responses.EnsureSuccess(
                 await _host.CallAsync(Requests.Cookies(), CancellationToken.None)
-                    .ConfigureAwait(false)));
+                    ));
         }
         catch (Exception error)
         {
@@ -360,9 +478,9 @@ public sealed partial class SettingsViewModel : ViewModelBase
                 await _host.CallAsync(
                         Requests.CollectCookies(CookieBrowser, CookieProfile.Trim()),
                         CancellationToken.None)
-                    .ConfigureAwait(false));
+                    );
             ApplyCookies(response);
-            CookieMode = "jar";
+            SetCookiesEnabled(true);
         }
         catch (Exception error)
         {
@@ -384,9 +502,9 @@ public sealed partial class SettingsViewModel : ViewModelBase
                 await _host.CallAsync(
                         Requests.ImportCookies(NewCookiePath.Trim()),
                         CancellationToken.None)
-                    .ConfigureAwait(false));
+                    );
             ApplyCookies(response);
-            CookieMode = "jar";
+            SetCookiesEnabled(true);
             NewCookiePath = string.Empty;
         }
         catch (Exception error)
@@ -403,8 +521,8 @@ public sealed partial class SettingsViewModel : ViewModelBase
             return;
         }
         ActiveCookieJar = jar.Id;
-        CookieMode = "jar";
-        await SaveAsync();
+        SetCookiesEnabled(true);
+        await PersistAsync(new SettingsPatch { Network = BuildNetwork() });
     }
 
     [RelayCommand]
@@ -419,11 +537,25 @@ public sealed partial class SettingsViewModel : ViewModelBase
         {
             ApplyCookies(Responses.EnsureSuccess(
                 await _host.CallAsync(Requests.DeleteCookieJar(jar.Id), CancellationToken.None)
-                    .ConfigureAwait(false)));
+                    ));
         }
         catch (Exception error)
         {
             CookieStatus = error.Message;
+        }
+    }
+
+    /// <summary>Updates the cookies switch without sending a patch.</summary>
+    private void SetCookiesEnabled(bool enabled)
+    {
+        _applying = true;
+        try
+        {
+            CookiesEnabled = enabled;
+        }
+        finally
+        {
+            _applying = false;
         }
     }
 
@@ -443,6 +575,10 @@ public sealed partial class SettingsViewModel : ViewModelBase
         CookieStatus = list.Jars.Count == 0
             ? Localizer.Instance["settings.cookies_empty"]
             : string.Empty;
+        if (string.IsNullOrEmpty(list.ActiveJarId))
+        {
+            SetCookiesEnabled(false);
+        }
     }
 
     [RelayCommand]
@@ -450,17 +586,9 @@ public sealed partial class SettingsViewModel : ViewModelBase
     {
         try
         {
-            var response = Responses.EnsureSuccess(
+            ApplyRoots(Responses.EnsureSuccess(
                 await _host.CallAsync(Requests.OutputRoots(), CancellationToken.None)
-                    .ConfigureAwait(false));
-            if (response.KindCase == Response.KindOneofCase.OutputRoots)
-            {
-                OutputRoots.Clear();
-                foreach (var root in response.OutputRoots.Roots)
-                {
-                    OutputRoots.Add(root);
-                }
-            }
+                    ));
         }
         catch (Exception error)
         {
@@ -468,27 +596,20 @@ public sealed partial class SettingsViewModel : ViewModelBase
         }
     }
 
+    /// <summary>Adds an output folder selected through the folder picker.</summary>
     [RelayCommand]
-    private async Task AddRootAsync()
+    private async Task AddRootAsync(string? path)
     {
-        if (string.IsNullOrWhiteSpace(NewFolder))
+        if (string.IsNullOrWhiteSpace(path))
         {
             return;
         }
+        Error = string.Empty;
         try
         {
-            var response = Responses.EnsureSuccess(
-                await _host.CallAsync(Requests.AddOutputRoot(NewFolder.Trim()), CancellationToken.None)
-                    .ConfigureAwait(false));
-            if (response.KindCase == Response.KindOneofCase.OutputRoots)
-            {
-                OutputRoots.Clear();
-                foreach (var root in response.OutputRoots.Roots)
-                {
-                    OutputRoots.Add(root);
-                }
-            }
-            NewFolder = string.Empty;
+            ApplyRoots(Responses.EnsureSuccess(
+                await _host.CallAsync(Requests.AddOutputRoot(path), CancellationToken.None)
+                    ));
         }
         catch (Exception error)
         {
@@ -496,115 +617,16 @@ public sealed partial class SettingsViewModel : ViewModelBase
         }
     }
 
-    /// <summary>Loads the active toolchain set and its capabilities.</summary>
-    [RelayCommand]
-    public async Task LoadToolchainAsync()
+    private void ApplyRoots(Response response)
     {
-        try
-        {
-            ApplyToolchain(Responses.EnsureSuccess(
-                await _host.CallAsync(Requests.Tools(), CancellationToken.None)
-                    .ConfigureAwait(false)));
-        }
-        catch (Exception error)
-        {
-            ToolchainStatus = error.Message;
-        }
-    }
-
-    /// <summary>Asks the core to resolve and install the newest toolchain.</summary>
-    [RelayCommand]
-    private async Task UpdateToolchainAsync()
-    {
-        IsToolchainUpdating = true;
-        ToolchainProgress = 0;
-        ToolchainStage = string.Empty;
-        ToolchainStatus = Localizer.Instance["settings.toolchain_updating"];
-        try
-        {
-            var response = await _host.CallAsync(Requests.InstallTools(), CancellationToken.None)
-                .ConfigureAwait(false);
-            Responses.EnsureSuccess(response);
-        }
-        catch (Exception error)
-        {
-            ToolchainStatus = error.Message;
-            IsToolchainUpdating = false;
-        }
-    }
-
-    private void ApplyToolchain(Response response)
-    {
-        if (response.KindCase != Response.KindOneofCase.Tools)
+        if (response.KindCase != Response.KindOneofCase.OutputRoots)
         {
             return;
         }
-        var list = response.Tools;
-        var active = list.Sets.FirstOrDefault(set => set.SetId == list.ActiveSetId);
-        ToolchainSetId = active?.SetId ?? string.Empty;
-        ToolchainHealth = active?.Health ?? string.Empty;
-        ToolchainCapabilities = active is null
-            ? string.Empty
-            : string.Join(", ", active.Capabilities);
-    }
-
-    /// <summary>Routes toolchain events to the settings card.</summary>
-    public void HandleEvent(Event value)
-    {
-        switch (value.KindCase)
+        OutputRoots.Clear();
+        foreach (var root in response.OutputRoots.Roots)
         {
-            case Event.KindOneofCase.ToolchainInstallProgress:
-                var progress = value.ToolchainInstallProgress;
-                ToolchainStage = string.IsNullOrEmpty(progress.Component)
-                    ? progress.Stage
-                    : $"{progress.Stage}: {progress.Component}";
-                if (progress.HasTotal && progress.Total > 0)
-                {
-                    ToolchainProgress = Math.Clamp(
-                        progress.Downloaded * 100.0 / progress.Total,
-                        0,
-                        100);
-                }
-                if (!string.IsNullOrEmpty(progress.Error))
-                {
-                    ToolchainStatus = progress.Error;
-                    IsToolchainUpdating = false;
-                }
-                if (progress.Stage is "completed" or "failed")
-                {
-                    IsToolchainUpdating = false;
-                    if (progress.Stage == "completed")
-                    {
-                        ToolchainStatus = Localizer.Instance["settings.toolchain_ready"];
-                        _ = LoadToolchainAsync();
-                    }
-                }
-                break;
-            case Event.KindOneofCase.ToolchainChanged:
-                _ = LoadToolchainAsync();
-                break;
-        }
-    }
-
-    [RelayCommand]
-    private async Task CheckUpdatesAsync()
-    {
-        try
-        {
-            var response = Responses.EnsureSuccess(
-                await _host.CallAsync(Requests.UpdateCheck(), CancellationToken.None)
-                    .ConfigureAwait(false));
-            if (response.KindCase == Response.KindOneofCase.UpdateInfo)
-            {
-                var info = response.UpdateInfo;
-                UpdateInfo = info.Available
-                    ? $"{info.CurrentVersion} → {info.AvailableVersion}"
-                    : $"{info.CurrentVersion} ({Localizer.Instance["settings.up_to_date"]})";
-            }
-        }
-        catch (Exception error)
-        {
-            Error = error.Message;
+            OutputRoots.Add(root);
         }
     }
 
@@ -617,5 +639,11 @@ public sealed partial class SettingsViewModel : ViewModelBase
             _ => System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ru" ? "ru" : "en",
         };
         Localizer.Instance.SetLanguage(code);
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _persist.Dispose();
     }
 }

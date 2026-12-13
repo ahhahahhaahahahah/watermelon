@@ -23,11 +23,6 @@ public sealed class CoreHost : IAsyncDisposable
 
     public string DataDirectory => _dataDirectory;
 
-    public string PipeName => _pipeName;
-
-    public CoreConnection Client => _client
-        ?? throw new InvalidOperationException("core client is not connected");
-
     /// <summary>Connects to a running core or starts one and waits for the pipe.</summary>
     public async Task<CoreConnection> ConnectAsync(CancellationToken cancellationToken)
     {
@@ -50,6 +45,22 @@ public sealed class CoreHost : IAsyncDisposable
         _client = connected ?? throw new InvalidOperationException(
             "the core did not start; check the log in the data directory");
         return _client;
+    }
+
+    /// <summary>
+    /// Drops the current connection and connects again, starting the daemon when
+    /// it is no longer running.
+    /// </summary>
+    public async Task<CoreConnection> ReconnectAsync(CancellationToken cancellationToken)
+    {
+        if (_client is not null)
+        {
+            await _client.DisposeAsync().ConfigureAwait(false);
+            _client = null;
+        }
+        _daemon?.Dispose();
+        _daemon = null;
+        return await ConnectAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<CoreConnection?> TryConnectAsync(CancellationToken cancellationToken)

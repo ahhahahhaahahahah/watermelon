@@ -3,7 +3,6 @@ using System.Text;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Watermelon.CoreClient;
-using Watermelon.Desktop.Localization;
 using Watermelon.Desktop.Services;
 using Watermelon.Ipc.V1;
 
@@ -35,9 +34,6 @@ public sealed partial class DiagnosticsViewModel : ViewModelBase
     private string _freeDisk = string.Empty;
 
     [ObservableProperty]
-    private string _toolchainState = string.Empty;
-
-    [ObservableProperty]
     private string _error = string.Empty;
 
     [ObservableProperty]
@@ -64,9 +60,6 @@ public sealed partial class DiagnosticsViewModel : ViewModelBase
                 DataDirectory = value.DataDir;
                 DatabaseSize = Formatters.Bytes(value.DatabaseSizeBytes);
                 FreeDisk = Formatters.Bytes(value.FreeDiskBytes);
-                ToolchainState = value.ToolchainReady
-                    ? Localizer.Instance["diagnostics.toolchain_healthy"]
-                    : Localizer.Instance["diagnostics.toolchain_missing"];
             }
 
             var logs = Responses.EnsureSuccess(

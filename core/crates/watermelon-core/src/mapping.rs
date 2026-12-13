@@ -7,15 +7,16 @@ use std::collections::BTreeMap;
 
 use watermelon_domain::{
     AppSettings, Artifact, CookieJar, CookieMode, CookieSettings, DownloadOptions, Job,
-    JobManifest, JobProgress, LibraryEntry, MediaItem, NamingTemplates, NetworkSettings, Profile,
-    ProxyEndpoint, ProxyMode, ProxyScheme, ProxySettings, Task, TaskProgress, ToolchainRecord,
+    JobManifest, JobProgress, Language, LibraryEntry, MediaItem, NamingTemplates, NetworkSettings,
+    Profile, ProxyEndpoint, ProxyMode, ProxyScheme, ProxySettings, Task, TaskProgress, ThemeMode,
+    ToolchainRecord,
 };
 use watermelon_ipc::proto::{
     probe_event_dto, ArtifactDto, CookieJarDto, DownloadOptionsDto, ErrorDto, JobDto,
     JobProgressDto, LibraryEntryDto, LogsDto, NamingTemplatesDto, NetworkProxyDto,
     NetworkSettingsDto, NetworkTestDto, ProbeEventDto, ProbeFinishedEventDto, ProbeItemDto,
-    ProbeItemEventDto, ProbeProgressEventDto, ProfileDto, SettingsDto, TaskDto, TaskProgressDto,
-    ToolchainComponentDto, ToolchainDto,
+    ProbeItemEventDto, ProbeProgressEventDto, ProfileDto, SettingsDto, SettingsPatch, TaskDto,
+    TaskProgressDto, ToolchainComponentDto, ToolchainDto,
 };
 use watermelon_ports::{ProbeEvent, ProxyTest};
 
@@ -226,30 +227,9 @@ pub fn settings_to_dto(settings: &AppSettings) -> SettingsDto {
         max_per_host: settings.max_per_host,
         materialize_window: settings.materialize_window,
         probe_max_items: settings.probe_max_items,
-        notifications_enabled: settings.notifications_enabled,
-        minimize_to_tray: settings.minimize_to_tray,
         autostart: settings.autostart,
-        theme: match settings.theme {
-            watermelon_domain::ThemeMode::System => "system",
-            watermelon_domain::ThemeMode::Light => "light",
-            watermelon_domain::ThemeMode::Dark => "dark",
-        }
-        .to_string(),
-        language: match settings.language {
-            watermelon_domain::Language::System => "system",
-            watermelon_domain::Language::English => "english",
-            watermelon_domain::Language::Russian => "russian",
-        }
-        .to_string(),
-        update_manifest_url: settings.update_manifest_url.clone(),
-        check_updates_on_start: settings.check_updates_on_start,
-        check_toolchain_on_start: settings.check_toolchain_on_start,
-        keep_toolchain_sets: settings.keep_toolchain_sets,
-        log_retention_days: settings.log_retention_days,
-        default_output_root_id: settings
-            .default_output_root
-            .map(|value| value.to_string())
-            .unwrap_or_default(),
+        theme: settings.theme.as_str().to_string(),
+        language: settings.language.as_str().to_string(),
         network: Some(network_to_dto(&settings.network)),
     }
 }
@@ -366,41 +346,50 @@ pub fn cookie_jar_to_dto(jar: &CookieJar, active: bool) -> CookieJarDto {
     }
 }
 
-pub fn settings_from_dto(dto: &SettingsDto) -> AppSettings {
-    AppSettings {
-        max_concurrent_tasks: dto.max_concurrent_tasks.max(1),
-        max_per_host: dto.max_per_host.max(1),
-        materialize_window: dto.materialize_window.max(10),
-        probe_max_items: dto.probe_max_items.max(100),
-        notifications_enabled: dto.notifications_enabled,
-        minimize_to_tray: dto.minimize_to_tray,
-        autostart: dto.autostart,
-        theme: match dto.theme.as_str() {
-            "light" => watermelon_domain::ThemeMode::Light,
-            "dark" => watermelon_domain::ThemeMode::Dark,
-            _ => watermelon_domain::ThemeMode::System,
-        },
-        language: match dto.language.as_str() {
-            "english" => watermelon_domain::Language::English,
-            "russian" => watermelon_domain::Language::Russian,
-            _ => watermelon_domain::Language::System,
-        },
-        update_manifest_url: if dto.update_manifest_url.is_empty() {
-            AppSettings::default().update_manifest_url
-        } else {
-            dto.update_manifest_url.clone()
-        },
-        check_updates_on_start: dto.check_updates_on_start,
-        check_toolchain_on_start: dto.check_toolchain_on_start,
-        keep_toolchain_sets: dto.keep_toolchain_sets.max(1),
-        log_retention_days: dto.log_retention_days.max(1),
-        default_output_root: dto.default_output_root_id.parse().ok(),
-        network: dto
-            .network
-            .as_ref()
-            .map(network_from_dto)
-            .unwrap_or_default(),
+/// Applies a partial settings update to the stored configuration.
+///
+/// Only fields present in the patch are replaced. Values the settings page does
+/// not own, such as the toolchain retention count and the default output root,
+/// stay untouched even when two clients save at the same time.
+pub fn apply_settings_patch(
+    settings: &mut AppSettings,
+    patch: &SettingsPatch,
+) -> Result<(), watermelon_domain::DomainError> {
+    if let Some(value) = patch.max_concurrent_tasks {
+        settings.max_concurrent_tasks = value;
     }
+    if let Some(value) = patch.max_per_host {
+        settings.max_per_host = value;
+    }
+    if let Some(value) = patch.materialize_window {
+        settings.materialize_window = value;
+    }
+    if let Some(value) = patch.probe_max_items {
+        settings.probe_max_items = value;
+    }
+    if let Some(value) = patch.autostart {
+        settings.autostart = value;
+    }
+    if let Some(value) = &patch.theme {
+        settings.theme = ThemeMode::parse(value).ok_or_else(|| {
+            watermelon_domain::DomainError::InvalidOption {
+                field: "theme".to_string(),
+                reason: format!("unknown theme `{value}`"),
+            }
+        })?;
+    }
+    if let Some(value) = &patch.language {
+        settings.language = Language::parse(value).ok_or_else(|| {
+            watermelon_domain::DomainError::InvalidOption {
+                field: "language".to_string(),
+                reason: format!("unknown language `{value}`"),
+            }
+        })?;
+    }
+    if let Some(network) = &patch.network {
+        settings.network = network_from_dto(network);
+    }
+    settings.validate()
 }
 
 pub fn profile_to_dto(profile: &Profile) -> ProfileDto {

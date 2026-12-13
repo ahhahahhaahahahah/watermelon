@@ -12,8 +12,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use watermelon_application::Finalizer;
 use watermelon_core::{
-    api::ApiService, context::CoreContext, events::DomainEventBus, services, EngineRegistry,
-    NetworkService, ProbeService, ProgressCache, Scheduler, UpdateService,
+    api::ApiService, context::CoreContext, events::DomainEventBus, maintenance, services,
+    EngineRegistry, NetworkService, ProbeService, ProgressCache, Scheduler, UpdateService,
 };
 use watermelon_domain::EngineId;
 use watermelon_engine_fake::FakeEngine;
@@ -188,7 +188,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
 
     let api = Arc::new(ApiService::new(
         context.clone(),
-        scheduler_tx,
+        scheduler_tx.clone(),
         probes.clone(),
         ipc_bus.clone(),
         updates,
@@ -224,58 +224,8 @@ async fn run(arguments: Arguments) -> Result<(), String> {
 
     let scheduler_task = tokio::spawn(async move { scheduler.run().await });
 
-    let settings = context.settings_snapshot().await;
-    if settings.check_toolchain_on_start {
-        let updates_context = context.clone();
-        let updates_bus = domain_bus.clone();
-        tokio::spawn(async move {
-            match services::check_toolchain_update(&updates_context).await {
-                Ok(Some(changed)) => {
-                    updates_bus.publish(watermelon_ports::CoreEvent::Warning(
-                        watermelon_ports::CoreWarning {
-                            code: "toolchain.update_available".to_string(),
-                            message: format!(
-                                "a newer toolchain is available: {}",
-                                changed.join(", ")
-                            ),
-                        },
-                    ));
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    updates_context.logger.log(
-                        watermelon_ports::LogEntry::new(
-                            watermelon_ports::LogLevel::Debug,
-                            "toolchain",
-                            "toolchain update check failed",
-                        )
-                        .field("error", error),
-                    );
-                }
-            }
-        });
-    }
-    if settings.check_updates_on_start {
-        let updates_context = context.clone();
-        let updates_bus = domain_bus.clone();
-        tokio::spawn(async move {
-            let settings = updates_context.settings_snapshot().await;
-            let service = UpdateService::new(
-                updates_context.http.clone(),
-                updates_context.logger.clone(),
-                updates_context.data_dir.clone(),
-            );
-            if let Ok(info) = service.info(&settings.update_manifest_url).await {
-                if info.available {
-                    updates_bus.publish(watermelon_ports::CoreEvent::Warning(
-                        watermelon_ports::CoreWarning {
-                            code: "update.available".to_string(),
-                            message: format!("version {} is available", info.available_version),
-                        },
-                    ));
-                }
-            }
-        });
+    if !arguments.simulate {
+        maintenance::spawn(context.clone(), scheduler_tx, cancel.clone());
     }
 
     tokio::select! {

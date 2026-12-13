@@ -1,13 +1,12 @@
 //! Application settings and output roots.
 //!
-//! Settings are typed. URLs are validated on save, numeric limits have explicit
-//! ranges and nothing is read from environment variables at runtime.
+//! Settings are typed. Numeric limits have explicit ranges and nothing is read
+//! from environment variables at runtime.
 
 use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use url::Url;
 
 use crate::error::DomainError;
 use crate::ids::OutputRootId;
@@ -18,7 +17,7 @@ use crate::network::NetworkSettings;
 /// The release pipeline injects `WATERMELON_REPOSITORY` at compile time, so a
 /// shipped binary always points at the release channel it was published from.
 /// A development build without the variable keeps the documented development
-/// slug; the manifest URLs stay editable from Settings.
+/// slug.
 pub const REPOSITORY_SLUG: &str = match option_env!("WATERMELON_REPOSITORY") {
     Some(value) => value,
     None => "watermelon-downloader/watermelon",
@@ -31,6 +30,10 @@ pub const REPOSITORY_SLUG: &str = match option_env!("WATERMELON_REPOSITORY") {
 /// environment of the verification tool itself.
 pub const REPOSITORY_FROM_ENV: bool = option_env!("WATERMELON_REPOSITORY").is_some();
 
+/// Manifest URL of the release channel compiled into this binary.
+///
+/// The channel is a build input, not a user setting: a binary can only update
+/// itself from the repository it was published from.
 pub fn default_update_manifest_url() -> String {
     format!("https://github.com/{REPOSITORY_SLUG}/releases/latest/download/update-manifest.json")
 }
@@ -43,6 +46,25 @@ pub enum ThemeMode {
     Dark,
 }
 
+impl ThemeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "system" => Self::System,
+            "light" => Self::Light,
+            "dark" => Self::Dark,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Language {
@@ -51,6 +73,30 @@ pub enum Language {
     Russian,
 }
 
+impl Language {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::English => "english",
+            Self::Russian => "russian",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "system" => Self::System,
+            "english" => Self::English,
+            "russian" => Self::Russian,
+            _ => return None,
+        })
+    }
+}
+
+/// Application settings edited by the user.
+///
+/// Values that belong to the release channel or to internal retention policy are
+/// not part of this structure: the settings page cannot change them and a
+/// settings patch cannot reset them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -58,18 +104,12 @@ pub struct AppSettings {
     pub max_per_host: u32,
     pub materialize_window: u32,
     pub probe_max_items: u32,
-    pub notifications_enabled: bool,
-    pub minimize_to_tray: bool,
     pub autostart: bool,
     pub theme: ThemeMode,
     pub language: Language,
-    pub update_manifest_url: String,
-    pub check_updates_on_start: bool,
-    /// Checks the upstream release channels for a newer toolchain on start.
-    #[serde(default = "default_true")]
-    pub check_toolchain_on_start: bool,
+    /// Number of inactive toolchain sets kept on disk after an update.
     pub keep_toolchain_sets: u32,
-    pub log_retention_days: u32,
+    /// Output root used when a job does not name one explicitly.
     pub default_output_root: Option<OutputRootId>,
     pub network: NetworkSettings,
 }
@@ -81,16 +121,10 @@ impl Default for AppSettings {
             max_per_host: 2,
             materialize_window: 200,
             probe_max_items: 20_000,
-            notifications_enabled: true,
-            minimize_to_tray: true,
             autostart: false,
             theme: ThemeMode::System,
             language: Language::System,
-            update_manifest_url: default_update_manifest_url(),
-            check_updates_on_start: true,
-            check_toolchain_on_start: true,
             keep_toolchain_sets: 3,
-            log_retention_days: 14,
             default_output_root: None,
             network: NetworkSettings::default(),
         }
@@ -129,41 +163,9 @@ impl AppSettings {
                 reason: "must be between 1 and 10".to_string(),
             });
         }
-        if !(1..=365).contains(&self.log_retention_days) {
-            return Err(DomainError::InvalidOption {
-                field: "log_retention_days".to_string(),
-                reason: "must be between 1 and 365".to_string(),
-            });
-        }
-        validate_manifest_url(&self.update_manifest_url, "update_manifest_url")?;
         self.network.validate()?;
         Ok(())
     }
-}
-
-/// Default for flags that are enabled unless the user turns them off.
-fn default_true() -> bool {
-    true
-}
-
-/// Manifest URLs must use HTTPS. Loopback HTTP is accepted for local release
-/// engineering, where the manifest is served from the same machine.
-fn validate_manifest_url(value: &str, field: &str) -> Result<(), DomainError> {
-    let parsed = Url::parse(value).map_err(|error| DomainError::InvalidOption {
-        field: field.to_string(),
-        reason: error.to_string(),
-    })?;
-    let loopback = parsed
-        .host_str()
-        .map(|host| host == "127.0.0.1" || host == "localhost")
-        .unwrap_or(false);
-    if parsed.scheme() != "https" && !(parsed.scheme() == "http" && loopback) {
-        return Err(DomainError::InvalidOption {
-            field: field.to_string(),
-            reason: "manifest url must use https".to_string(),
-        });
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

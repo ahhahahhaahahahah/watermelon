@@ -49,12 +49,9 @@
               </DataTemplate>
             </ItemsControl.ItemTemplate>
           </ItemsControl>
-          <Grid ColumnDefinitions="*,Auto">
-            <TextBox Grid.Column="0" Text="{Binding NewFolder}" PlaceholderText="C:\Downloads\Watermelon" />
-            <Button Grid.Column="1" Margin="10,0,0,0" Command="{Binding AddRootCommand}">
-              <TextBlock Text="{loc:Loc settings.add_folder}" />
-            </Button>
-          </Grid>
+          <Button Classes="primary" HorizontalAlignment="Left" Click="OnBrowseOutputRoot">
+            <TextBlock Text="{loc:Loc settings.add_folder}" />
+          </Button>
         </StackPanel>
       </Border>
 
@@ -65,85 +62,60 @@
             <TextBlock Grid.Column="0" Text="{loc:Loc settings.theme}" VerticalAlignment="Center" />
             <ComboBox Grid.Column="1" Width="180"
                       ItemsSource="{Binding Themes}"
-                      SelectedItem="{Binding Theme}" />
+                      SelectedItem="{Binding SelectedTheme}">
+              <ComboBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:SettingOption">
+                  <TextBlock Text="{Binding Label}" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
           </Grid>
           <Grid ColumnDefinitions="*,Auto">
             <TextBlock Grid.Column="0" Text="{loc:Loc settings.language}" VerticalAlignment="Center" />
             <ComboBox Grid.Column="1" Width="180"
                       ItemsSource="{Binding Languages}"
-                      SelectedItem="{Binding Language}" />
+                      SelectedItem="{Binding SelectedLanguage}">
+              <ComboBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:SettingOption">
+                  <TextBlock Text="{Binding Label}" />
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
           </Grid>
-          <CheckBox Content="{loc:Loc settings.notifications}" IsChecked="{Binding NotificationsEnabled}" />
-          <CheckBox Content="{loc:Loc settings.tray}" IsChecked="{Binding MinimizeToTray}" />
           <CheckBox Content="{loc:Loc settings.autostart}" IsChecked="{Binding Autostart}" />
-          <CheckBox Content="{loc:Loc settings.updates}" IsChecked="{Binding CheckUpdates}" />
         </StackPanel>
       </Border>
 
       <Border Classes="card">
         <StackPanel Spacing="12">
-          <TextBlock Text="{loc:Loc settings.toolchain}" Classes="h2" />
-          <TextBlock Text="{loc:Loc settings.toolchain_none}" Classes="caption"
-                     IsVisible="{Binding !HasToolchain}" />
-          <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding HasToolchain}">
-            <StackPanel Grid.Column="0" Spacing="3">
-              <TextBlock Text="{Binding ToolchainSetId}" Classes="mono" />
-              <TextBlock Text="{Binding ToolchainHealth}" Classes="caption" />
-              <TextBlock Text="{Binding ToolchainCapabilities}" Classes="caption mono" />
-            </StackPanel>
-            <Button Grid.Column="1" Classes="primary" VerticalAlignment="Top"
-                    Command="{Binding UpdateToolchainCommand}"
-                    IsEnabled="{Binding !IsToolchainUpdating}">
-              <TextBlock Text="{loc:Loc settings.toolchain_update}" />
-            </Button>
-          </Grid>
-          <Button Classes="primary" HorizontalAlignment="Left"
-                  Command="{Binding UpdateToolchainCommand}"
-                  IsEnabled="{Binding !IsToolchainUpdating}"
-                  IsVisible="{Binding !HasToolchain}">
-            <TextBlock Text="{loc:Loc settings.toolchain_update}" />
-          </Button>
-          <ProgressBar Minimum="0" Maximum="100" Value="{Binding ToolchainProgress}"
-                       IsVisible="{Binding IsToolchainUpdating}" />
-          <TextBlock Text="{Binding ToolchainStage}" Classes="caption"
-                     IsVisible="{Binding IsToolchainUpdating}" />
-          <TextBlock Text="{Binding ToolchainStatus}" Classes="caption" />
-          <CheckBox Content="{loc:Loc settings.toolchain_check}" IsChecked="{Binding CheckToolchain}" />
-        </StackPanel>
-      </Border>
-
-      <Border Classes="card">
-        <StackPanel Spacing="12">
-          <TextBlock Text="{loc:Loc settings.network}" Classes="h2" />
           <Grid ColumnDefinitions="*,Auto">
-            <TextBlock Grid.Column="0" Text="{loc:Loc settings.proxy_mode}"
+            <TextBlock Grid.Column="0" Text="{loc:Loc settings.proxy}" Classes="h2"
                        VerticalAlignment="Center" />
-            <ComboBox Grid.Column="1" Width="180"
-                      ItemsSource="{Binding ProxyModes}"
-                      SelectedItem="{Binding ProxyMode}" />
+            <ToggleSwitch Grid.Column="1" IsChecked="{Binding ProxyEnabled}"
+                          OnContent="" OffContent="" />
           </Grid>
-          <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8"
-                IsVisible="{Binding IsProxyManual}">
+          <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
             <ComboBox Grid.Column="0" Width="120"
                       ItemsSource="{Binding ProxySchemes}"
                       SelectedItem="{Binding ProxyScheme}" />
-            <TextBox Grid.Column="1" Text="{Binding ProxyHost}" PlaceholderText="host" />
+            <TextBox Grid.Column="1" Text="{Binding ProxyHost, UpdateSourceTrigger=LostFocus}"
+                     PlaceholderText="host" />
             <NumericUpDown Grid.Column="2" Minimum="1" Maximum="65535"
                            Value="{Binding ProxyPort}" />
           </Grid>
-          <Grid ColumnDefinitions="*,*" ColumnSpacing="8" IsVisible="{Binding IsProxyManual}">
-            <TextBox Grid.Column="0" Text="{Binding ProxyUsername}"
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+            <TextBox Grid.Column="0" Text="{Binding ProxyUsername, UpdateSourceTrigger=LostFocus}"
                      PlaceholderText="{loc:Loc settings.proxy_username}" />
-            <TextBox Grid.Column="1" Text="{Binding ProxyPassword}" PasswordChar="•"
+            <TextBox Grid.Column="1" Text="{Binding ProxyPassword, UpdateSourceTrigger=LostFocus}"
+                     PasswordChar="•"
                      PlaceholderText="{loc:Loc settings.proxy_password}" />
           </Grid>
           <CheckBox Content="{loc:Loc settings.proxy_clear}"
                     IsChecked="{Binding ClearProxyPassword}"
                     IsVisible="{Binding ProxyHasPassword}" />
-          <TextBox Text="{Binding ProxyBypass}"
-                   PlaceholderText="{loc:Loc settings.proxy_bypass}"
-                   IsVisible="{Binding IsProxyManual}" />
-          <TextBox Text="{Binding Impersonate}"
+          <TextBox Text="{Binding ProxyBypass, UpdateSourceTrigger=LostFocus}"
+                   PlaceholderText="{loc:Loc settings.proxy_bypass}" />
+          <TextBox Text="{Binding Impersonate, UpdateSourceTrigger=LostFocus}"
                    PlaceholderText="{loc:Loc settings.impersonate}" />
           <StackPanel Orientation="Horizontal" Spacing="10">
             <Button Command="{Binding TestProxyCommand}">
@@ -156,19 +128,17 @@
 
       <Border Classes="card">
         <StackPanel Spacing="12">
-          <TextBlock Text="{loc:Loc settings.cookies}" Classes="h2" />
           <Grid ColumnDefinitions="*,Auto">
-            <TextBlock Grid.Column="0" Text="{loc:Loc settings.cookies_mode}"
+            <TextBlock Grid.Column="0" Text="{loc:Loc settings.cookies}" Classes="h2"
                        VerticalAlignment="Center" />
-            <ComboBox Grid.Column="1" Width="180"
-                      ItemsSource="{Binding CookieModes}"
-                      SelectedItem="{Binding CookieMode}" />
+            <ToggleSwitch Grid.Column="1" IsChecked="{Binding CookiesEnabled}"
+                          OnContent="" OffContent="" />
           </Grid>
           <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
             <ComboBox Grid.Column="0" Width="140"
                       ItemsSource="{Binding Browsers}"
                       SelectedItem="{Binding CookieBrowser}" />
-            <TextBox Grid.Column="1" Text="{Binding CookieProfile}"
+            <TextBox Grid.Column="1" Text="{Binding CookieProfile, UpdateSourceTrigger=LostFocus}"
                      PlaceholderText="{loc:Loc settings.cookies_profile}" />
             <Button Grid.Column="2" Command="{Binding CollectCookiesCommand}">
               <TextBlock Text="{loc:Loc settings.cookies_collect}" />
@@ -215,26 +185,6 @@
           <TextBlock Text="{Binding CookieStatus}" Classes="caption" />
         </StackPanel>
       </Border>
-
-      <Border Classes="card">
-        <StackPanel Spacing="10">
-          <TextBlock Text="{loc:Loc settings.manifests.application}" Classes="h2" />
-          <TextBox Text="{Binding UpdateManifestUrl}" Classes="mono" />
-          <StackPanel Orientation="Horizontal" Spacing="10">
-            <Button Command="{Binding CheckUpdatesCommand}">
-              <TextBlock Text="{loc:Loc settings.updates}" />
-            </Button>
-            <TextBlock Text="{Binding UpdateInfo}" Classes="caption" VerticalAlignment="Center" />
-          </StackPanel>
-        </StackPanel>
-      </Border>
-
-      <StackPanel Orientation="Horizontal" Spacing="12">
-        <Button Classes="primary" Command="{Binding SaveCommand}">
-          <TextBlock Text="{loc:Loc settings.save}" />
-        </Button>
-        <TextBlock Text="{Binding Status}" Classes="caption" VerticalAlignment="Center" />
-      </StackPanel>
 
       <TextBlock Text="{Binding Error}" Foreground="{DynamicResource DangerBrush}"
                  IsVisible="{Binding Error, Converter={StaticResource NotEmpty}}" />

@@ -24,8 +24,9 @@ use watermelon_domain::{
 use watermelon_engine_api::{DownloadRequest, Engine, EngineEvent, EventSink, SharedSink};
 use watermelon_ports::{CoreEvent, CoreWarning, LogEntry, LogLevel, TaskStore};
 
-use crate::context::{CoreContext, EngineContextError};
+use crate::context::{CoreContext, EngineContextError, ToolchainState};
 use crate::progress::ProgressCache;
+use crate::services;
 
 const TICK_INTERVAL: Duration = Duration::from_millis(400);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
@@ -37,6 +38,11 @@ const STOP_NONE: u8 = 0;
 const STOP_PAUSE: u8 = 1;
 const STOP_CANCEL: u8 = 2;
 const STOP_SHUTDOWN: u8 = 3;
+
+/// Returned when a task cannot start because its engine needs a toolchain and
+/// the job has none. The task stays pending, so it starts as soon as a set is
+/// installed.
+const TOOLCHAIN_NOT_READY: &str = "toolchain.not_ready";
 
 #[derive(Debug)]
 pub enum SchedulerCommand {
@@ -79,7 +85,6 @@ pub struct Scheduler {
     active: HashMap<TaskId, ActiveTask>,
     retry_at: HashMap<TaskId, Instant>,
     cancel: CancellationToken,
-    toolchain_warned: bool,
 }
 
 struct ActiveTask {
@@ -99,7 +104,6 @@ impl Scheduler {
             active: HashMap::new(),
             retry_at: HashMap::new(),
             cancel,
-            toolchain_warned: false,
         }
     }
 
@@ -269,31 +273,6 @@ impl Scheduler {
             return;
         }
 
-        let capabilities = match self.context.active_toolchain().await {
-            Some(toolchain) => toolchain.capabilities,
-            None => {
-                let has_engine = self
-                    .context
-                    .engines
-                    .descriptors()
-                    .iter()
-                    .any(|descriptor| descriptor.required_capabilities.is_empty());
-                if !has_engine {
-                    if !self.toolchain_warned {
-                        self.toolchain_warned = true;
-                        self.context.events.publish(CoreEvent::Warning(CoreWarning {
-                            code: "toolchain.not_ready".to_string(),
-                            message: "no verified toolchain is installed".to_string(),
-                        }));
-                    }
-                    return;
-                }
-                watermelon_domain::CapabilitySet::new()
-            }
-        };
-        let _ = capabilities;
-        self.toolchain_warned = false;
-
         let now = Instant::now();
         let fetch = ((limit - self.active.len()) * 3).max(6) as u32;
         let pending = match self.context.tasks.next_pending(fetch).await {
@@ -326,10 +305,12 @@ impl Scheduler {
                 continue;
             }
             if let Err(error) = self.start_task(task).await {
-                self.context.logger.log(
-                    LogEntry::new(LogLevel::Error, "scheduler", "task start failed")
-                        .field("error", error),
-                );
+                if error != TOOLCHAIN_NOT_READY {
+                    self.context.logger.log(
+                        LogEntry::new(LogLevel::Error, "scheduler", "task start failed")
+                            .field("error", error),
+                    );
+                }
             }
         }
     }
@@ -345,12 +326,43 @@ impl Scheduler {
             return Err("job disappeared".to_string());
         };
 
-        let capabilities = self
-            .context
-            .active_toolchain()
-            .await
-            .map(|state| state.capabilities)
+        let toolchain = match &job.toolchain_set_id {
+            Some(set_id) => {
+                match services::toolchain_state_for(&self.context, &set_id.to_string()).await {
+                    Ok(state) => Some(state),
+                    Err(error) => {
+                        let mut failed = task.clone();
+                        if failed.state.can_transition_to(TaskState::Failed) {
+                            failed.state = TaskState::Failed;
+                        }
+                        failed.error = Some(ErrorInfo {
+                            code: "toolchain.unavailable".to_string(),
+                            message: error,
+                        });
+                        failed.updated_at = Utc::now();
+                        failed.finished_at = Some(Utc::now());
+                        let _ = self.context.tasks.update_task(&failed).await;
+                        self.context.events.publish(CoreEvent::TaskChanged(failed));
+                        self.settle_job(task.job_id).await;
+                        return Ok(());
+                    }
+                }
+            }
+            None => self.context.active_toolchain().await,
+        };
+        let capabilities = toolchain
+            .as_ref()
+            .map(|state| state.capabilities.clone())
             .unwrap_or_default();
+
+        let engine = self
+            .context
+            .engines
+            .get(&job.engine_id)
+            .ok_or_else(|| format!("engine {} is not registered", job.engine_id))?;
+        if toolchain.is_none() && !engine.descriptor().required_capabilities.is_empty() {
+            return Err(TOOLCHAIN_NOT_READY.to_string());
+        }
 
         let engine = self
             .context
@@ -397,15 +409,16 @@ impl Scheduler {
         let runner_cancel = cancel.clone();
 
         let handle = tokio::spawn(async move {
-            let inner = tokio::spawn(run_task(
-                context.clone(),
+            let inner = tokio::spawn(run_task(TaskRun {
+                context: context.clone(),
                 engine,
-                running,
+                toolchain,
+                task: running,
                 output_root,
                 root_id,
-                runner_cancel,
-                runner_reason,
-            ));
+                cancel: runner_cancel,
+                stop_reason: runner_reason,
+            }));
             let outcome = match inner.await {
                 Ok(outcome) => outcome,
                 Err(error) => {
@@ -815,16 +828,30 @@ impl Scheduler {
     }
 }
 
-/// Runs one task: engine download, then finalization.
-async fn run_task(
+/// Everything a task runner needs for one attempt.
+struct TaskRun {
     context: Arc<CoreContext>,
     engine: Arc<dyn Engine>,
+    toolchain: Option<ToolchainState>,
     task: Task,
     output_root: PathBuf,
     root_id: watermelon_domain::OutputRootId,
     cancel: CancellationToken,
     stop_reason: Arc<AtomicU8>,
-) -> TaskOutcome {
+}
+
+/// Runs one task: engine download, then finalization.
+async fn run_task(run: TaskRun) -> TaskOutcome {
+    let TaskRun {
+        context,
+        engine,
+        toolchain,
+        task,
+        output_root,
+        root_id,
+        cancel,
+        stop_reason,
+    } = run;
     let Some(job) = context.store.get_job(task.job_id).await.ok().flatten() else {
         return TaskOutcome::Failed {
             error: EngineErrorInfo {
@@ -856,7 +883,11 @@ async fn run_task(
     }
 
     let engine_context = match context
-        .engine_context_with_network(&engine.descriptor().id, cancel.clone())
+        .engine_context_with_network_for(
+            &engine.descriptor().id,
+            toolchain.as_ref(),
+            cancel.clone(),
+        )
         .await
     {
         Ok(engine_context) => engine_context,

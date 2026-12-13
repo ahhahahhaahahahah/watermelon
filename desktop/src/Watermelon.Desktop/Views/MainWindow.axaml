@@ -14,8 +14,6 @@
 
   <Window.Resources>
     <conv:EqualsConverter x:Key="Equals" />
-    <conv:NotEmptyConverter x:Key="NotEmpty" />
-    <conv:EmptyConverter x:Key="Empty" />
   </Window.Resources>
 
   <Grid ColumnDefinitions="228,*">
@@ -25,7 +23,7 @@
             Background="{DynamicResource Surface}"
             BorderBrush="{DynamicResource Border}"
             BorderThickness="0,0,1,0">
-      <Grid RowDefinitions="Auto,*,Auto">
+      <Grid RowDefinitions="Auto,*">
 
         <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="18,20,18,18" Spacing="10">
           <Border Width="30" Height="30" CornerRadius="15" Background="{DynamicResource Brand}" ClipToBounds="True">
@@ -37,10 +35,7 @@
                     StrokeLineCap="Round" StrokeJoin="Round" />
             </Grid>
           </Border>
-          <StackPanel VerticalAlignment="Center">
-            <TextBlock Text="Watermelon" FontWeight="SemiBold" FontSize="15" />
-            <TextBlock Text="{Binding StatusLabel}" Classes="caption" />
-          </StackPanel>
+          <TextBlock Text="Watermelon" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center" />
         </StackPanel>
 
         <StackPanel Grid.Row="1" Margin="10,0" Spacing="2">
@@ -52,10 +47,6 @@
                   Command="{Binding NavigateCommand}" CommandParameter="queue">
             <TextBlock Text="{loc:Loc nav.queue}" />
           </Button>
-          <Button Classes="nav" Classes.active="{Binding CurrentKey, Converter={StaticResource Equals}, ConverterParameter=library}"
-                  Command="{Binding NavigateCommand}" CommandParameter="library">
-            <TextBlock Text="{loc:Loc nav.library}" />
-          </Button>
           <Button Classes="nav" Classes.active="{Binding CurrentKey, Converter={StaticResource Equals}, ConverterParameter=settings}"
                   Command="{Binding NavigateCommand}" CommandParameter="settings">
             <TextBlock Text="{loc:Loc nav.settings}" />
@@ -63,15 +54,6 @@
           <Button Classes="nav" Classes.active="{Binding CurrentKey, Converter={StaticResource Equals}, ConverterParameter=diagnostics}"
                   Command="{Binding NavigateCommand}" CommandParameter="diagnostics">
             <TextBlock Text="{loc:Loc nav.diagnostics}" />
-          </Button>
-        </StackPanel>
-
-        <StackPanel Grid.Row="2" Margin="14,0,14,16" Spacing="6">
-          <Border Height="1" Background="{DynamicResource Border}" Margin="0,0,0,8" />
-          <TextBlock Text="{Binding StatusLabel}" Classes="caption" />
-          <Button Classes="ghost" HorizontalAlignment="Left" Padding="0"
-                  Command="{Binding ShutdownCommand}">
-            <TextBlock Text="{loc:Loc common.close}" Classes="caption" />
           </Button>
         </StackPanel>
 
@@ -101,9 +83,6 @@
           </DataTemplate>
           <DataTemplate DataType="vm:QueueViewModel">
             <views:QueueView />
-          </DataTemplate>
-          <DataTemplate DataType="vm:LibraryViewModel">
-            <views:LibraryView />
           </DataTemplate>
           <DataTemplate DataType="vm:SettingsViewModel">
             <views:SettingsView />

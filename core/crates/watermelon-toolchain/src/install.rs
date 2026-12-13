@@ -15,8 +15,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use chrono::{DateTime, Duration, Utc};
-use serde::{Deserialize, Serialize};
+use chrono::Utc;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 use watermelon_domain::{CapabilitySet, ToolchainComponentRecord, ToolchainRecord, ToolchainSetId};
@@ -36,7 +36,6 @@ const MAX_COMPONENT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_RELEASE_HTML: u64 = 16 * 1024 * 1024;
 const MAX_CHECKSUM_BYTES: u64 = 1024 * 1024;
 const MAX_PYPI_JSON: u64 = 32 * 1024 * 1024;
-const LATEST_TTL_HOURS: i64 = 12;
 const PYPI_URL: &str = "https://pypi.org/pypi";
 
 #[derive(Debug, Clone)]
@@ -77,14 +76,12 @@ pub struct ResolvedToolchain {
 }
 
 /// Newest published versions of every component, used for update checks.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct LatestVersions {
     pub components: BTreeMap<String, String>,
     /// Newest published version of every Python package, keyed by the PEP 503
     /// normalized name.
-    #[serde(default)]
     pub python: BTreeMap<String, String>,
-    pub checked_at: DateTime<Utc>,
 }
 
 impl LatestVersions {
@@ -570,31 +567,12 @@ impl ToolchainManager {
     }
 
     /// Reads the newest published version of every component without
-    /// downloading anything. The result is cached for a few hours so a restart
-    /// loop does not repeat every channel request.
+    /// downloading anything.
+    ///
+    /// The check is cheap compared with an installation and always reads the
+    /// live channels, so a release published after the previous check is never
+    /// hidden by a local snapshot.
     pub async fn latest_versions(&self) -> Result<LatestVersions, String> {
-        self.latest_versions_cached(true).await
-    }
-
-    /// Reads the newest published version of every component, ignoring the
-    /// cache. Used when an explicit update was requested, so a stale cache can
-    /// never hide a release.
-    pub async fn latest_versions_fresh(&self) -> Result<LatestVersions, String> {
-        self.latest_versions_cached(false).await
-    }
-
-    async fn latest_versions_cached(&self, allow_cache: bool) -> Result<LatestVersions, String> {
-        let cache_path = self.layout.root().join("latest.json");
-        if allow_cache {
-            if let Ok(raw) = std::fs::read_to_string(&cache_path) {
-                if let Ok(cached) = serde_json::from_str::<LatestVersions>(&raw) {
-                    if Utc::now() - cached.checked_at < Duration::hours(LATEST_TTL_HOURS) {
-                        return Ok(cached);
-                    }
-                }
-            }
-        }
-
         let policy = ToolchainPolicy::load()?;
         let mut components = BTreeMap::new();
         for component in policy.components() {
@@ -616,16 +594,7 @@ impl ToolchainManager {
             python.insert(name, document.info.version);
         }
 
-        let latest = LatestVersions {
-            components,
-            python,
-            checked_at: Utc::now(),
-        };
-        let _ = std::fs::create_dir_all(self.layout.root());
-        if let Ok(raw) = serde_json::to_string_pretty(&latest) {
-            let _ = std::fs::write(&cache_path, raw);
-        }
-        Ok(latest)
+        Ok(LatestVersions { components, python })
     }
 
     /// Reads the direct PyPI URL of an exact wheel.
