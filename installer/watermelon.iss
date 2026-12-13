@@ -28,7 +28,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 UninstallDisplayIcon={app}\{#AppExe}
-CloseApplications=yes
+CloseApplications=force
 RestartApplications=no
 
 [Languages]
@@ -53,8 +53,139 @@ Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags
 Type: filesandordirs; Name: "{app}"
 
 [Code]
+const
+  InstallLockName = 'update-install.lock';
+  GenericRead = $80000000;
+  GenericWrite = $40000000;
+  CreateAlways = 2;
+  FileAttributeNormal = $80;
+  InvalidHandleValue = 4294967295;
+  TaskkillNoProcess = 128;
+
 var
   ToolchainPage: TOutputProgressWizardPage;
+  InstallLockHandle: Cardinal;
+  InstallLockPath: String;
+
+function CreateLockFile(
+  FileName: String;
+  DesiredAccess, ShareMode: Cardinal;
+  SecurityAttributes: Cardinal;
+  CreationDisposition, FlagsAndAttributes: Cardinal;
+  TemplateFile: Cardinal): Cardinal;
+  external 'CreateFileW@kernel32.dll stdcall';
+
+function CloseLockFile(FileHandle: Cardinal): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function GetLastErrorCode: Cardinal;
+  external 'GetLastError@kernel32.dll stdcall';
+
+function InitializeSetup: Boolean;
+begin
+  InstallLockHandle := 0;
+  InstallLockPath := '';
+  Result := True;
+end;
+
+/// Takes the lock that tells a process started from the application directory
+/// that its files are being replaced.
+///
+/// The handle stays open without a share mode for the whole installation. A
+/// core started in that window opens the lock before it touches the database
+/// or the pipe and leaves, so it never keeps the daemon binary busy while
+/// Setup replaces it.
+function AcquireInstallLock: Boolean;
+var
+  Path: String;
+begin
+  Result := True;
+  if InstallLockHandle <> 0 then
+    Exit;
+  // A fresh install has no application directory yet and nothing to lock.
+  if not DirExists(ExpandConstant('{app}')) then
+    Exit;
+  Path := ExpandConstant('{app}\' + InstallLockName);
+  InstallLockHandle := CreateLockFile(
+    Path,
+    GenericRead or GenericWrite,
+    0,
+    0,
+    CreateAlways,
+    FileAttributeNormal,
+    0);
+  if InstallLockHandle = InvalidHandleValue then
+  begin
+    Log('cannot lock the application directory, error ' + IntToStr(GetLastErrorCode));
+    InstallLockHandle := 0;
+    Result := False;
+    Exit;
+  end;
+  InstallLockPath := Path;
+end;
+
+/// Releases the lock before the new build starts from [Run].
+procedure ReleaseInstallLock;
+begin
+  if InstallLockHandle = 0 then
+    Exit;
+  CloseLockFile(InstallLockHandle);
+  InstallLockHandle := 0;
+  DeleteFile(InstallLockPath);
+  InstallLockPath := '';
+end;
+
+/// Stops the desktop, the core and a running command line client.
+///
+/// The desktop starts the core again as soon as the pipe disappears, so the
+/// processes are stopped together and the check repeats until none is left.
+/// Without it a restarted core holds the daemon binary while Setup replaces
+/// it, and Setup stops with the page that offers to close the applications.
+procedure StopApplicationProcesses;
+var
+  Attempt, ResultCode: Integer;
+begin
+  for Attempt := 1 to 5 do
+  begin
+    if not Exec(
+      ExpandConstant('{sys}\taskkill.exe'),
+      '/F /IM Watermelon.exe /IM watermelon-daemon.exe /IM watermelon-cli.exe',
+      '',
+      SW_HIDE,
+      ewWaitUntilTerminated,
+      ResultCode) then
+    begin
+      Log('taskkill is unavailable; Restart Manager closes the applications');
+      Exit;
+    end;
+    if ResultCode = TaskkillNoProcess then
+      Exit;
+    Sleep(200);
+  end;
+  Log('an application process is still running; Restart Manager handles it');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  // The directory can change when the user returns to the directory page, so
+  // a lock taken for the previous choice is released first.
+  ReleaseInstallLock;
+  if not AcquireInstallLock then
+  begin
+    Result := 'Another Watermelon installation is already running.';
+    Exit;
+  end;
+  // An interactive run lets the user close the application from the wizard
+  // page. A silent update has no wizard, so the processes are stopped here.
+  if WizardSilent then
+    StopApplicationProcesses;
+end;
+
+procedure DeinitializeSetup;
+begin
+  ReleaseInstallLock;
+end;
 
 /// Splits the next pipe separated field off `Value`.
 function NextField(var Value: String): String;
@@ -169,15 +300,19 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep <> ssPostInstall then
     Exit;
-  if ToolchainReady then
-    Exit;
-  if not InstallToolchain then
+  if not ToolchainReady then
   begin
-    if not WizardSilent then
-      MsgBox(
-        'The download tools could not be installed. Check the network connection and run the installer again.',
-        mbError,
-        MB_OK);
-    Abort;
+    if not InstallToolchain then
+    begin
+      if not WizardSilent then
+        MsgBox(
+          'The download tools could not be installed. Check the network connection and run the installer again.',
+          mbError,
+          MB_OK);
+      Abort;
+    end;
   end;
+  // The new build starts from [Run] and its core reads the lock on start, so
+  // the lock is released only after every file is in place.
+  ReleaseInstallLock;
 end;

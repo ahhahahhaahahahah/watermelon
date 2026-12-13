@@ -252,19 +252,19 @@ Python packages are resolved from PyPI to the newest stable release:
 | wasm-bindgen-macro-support | 0.2.130 | MIT OR Apache-2.0 |
 | wasm-bindgen-shared | 0.2.130 | MIT OR Apache-2.0 |
 | wasm-streams | 0.4.2 | MIT OR Apache-2.0 |
-| watermelon-application | 0.3.0 | MIT |
-| watermelon-cli | 0.3.0 | MIT |
-| watermelon-core | 0.3.0 | MIT |
-| watermelon-daemon | 0.3.0 | MIT |
-| watermelon-domain | 0.3.0 | MIT |
-| watermelon-engine-api | 0.3.0 | MIT |
-| watermelon-engine-fake | 0.3.0 | MIT |
-| watermelon-engine-ytdlp | 0.3.0 | MIT |
-| watermelon-infrastructure | 0.3.0 | MIT |
-| watermelon-ipc | 0.3.0 | MIT |
-| watermelon-platform | 0.3.0 | MIT |
-| watermelon-ports | 0.3.0 | MIT |
-| watermelon-toolchain | 0.3.0 | MIT |
+| watermelon-application | 0.3.1 | MIT |
+| watermelon-cli | 0.3.1 | MIT |
+| watermelon-core | 0.3.1 | MIT |
+| watermelon-daemon | 0.3.1 | MIT |
+| watermelon-domain | 0.3.1 | MIT |
+| watermelon-engine-api | 0.3.1 | MIT |
+| watermelon-engine-fake | 0.3.1 | MIT |
+| watermelon-engine-ytdlp | 0.3.1 | MIT |
+| watermelon-infrastructure | 0.3.1 | MIT |
+| watermelon-ipc | 0.3.1 | MIT |
+| watermelon-platform | 0.3.1 | MIT |
+| watermelon-ports | 0.3.1 | MIT |
+| watermelon-toolchain | 0.3.1 | MIT |
 | webpki-roots | 1.0.12 | CDLA-Permissive-2.0 |
 | web-sys | 0.3.107 | MIT OR Apache-2.0 |
 | web-time | 1.1.0 | MIT OR Apache-2.0 |
@@ -287,7 +287,7 @@ Python packages are resolved from PyPI to the newest stable release:
 | windows-targets | 0.52.6 | MIT OR Apache-2.0 |
 | writeable | 0.6.4 | Unicode-3.0 |
 | xattr | 1.7.0 | MIT OR Apache-2.0 |
-| xtask | 0.3.0 | MIT |
+| xtask | 0.3.1 | MIT |
 | yoke | 0.8.4 | Unicode-3.0 |
 | yoke-derive | 0.8.4 | Unicode-3.0 |
 | zerocopy | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT |

@@ -34,7 +34,8 @@ For a complete distribution and installer:
 The script resolves the release repository, bakes it into the binary, verifies
 the release configuration and produces `dist/Watermelon-<version>-Setup.exe`.
 The installer is per-user, requires no administrator rights and keeps user data
-on uninstall.
+on uninstall. A silent update stops the desktop and the core before it replaces
+the files.
 
 ## Command line
 
@@ -242,11 +243,14 @@ never changes the tools an existing download runs on.
 The settings button runs the same pass on demand. When an application update is
 found, the installer is downloaded and verified, the core writes a restart
 marker, stops and lets the daemon entry point start the installer after every
-file handle is released. The installer runs silently, replaces the files and
-starts the new build. The new build sees the marker, covers the window with the
-update card until its snapshot, settings, cookies and downloads are loaded, and
-then removes the marker. When only the toolchain is outdated, it is installed
-and activated in place without restarting the application.
+file handle is released. The installer runs silently, stops the desktop and the
+core, and holds `update-install.lock` in the application directory for the whole
+replacement: a core started from those binaries sees the lock and leaves before
+it opens the database or the pipe, so it never keeps a file busy. The lock is
+released before the new build starts. The new build sees the marker, covers the
+window with the update card until its snapshot, settings, cookies and downloads
+are loaded, and then removes the marker. When only the toolchain is outdated, it
+is installed and activated in place without restarting the application.
 
 Every artifact digest is recorded in the manifest and verified again before it
 is unpacked. Python archives and Deno builds are additionally checked against

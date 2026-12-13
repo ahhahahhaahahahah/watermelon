@@ -24,7 +24,8 @@ use watermelon_infrastructure::{
 };
 use watermelon_ipc::{pipe_name, CoreEventBus, IpcServer};
 use watermelon_platform::{
-    version_string, DpapiCookieVault, InstanceLock, TemporaryCookieFiles, WindowsProcessRunner,
+    application_directory, installer_running, version_string, DpapiCookieVault, InstanceLock,
+    TemporaryCookieFiles, WindowsProcessRunner,
 };
 use watermelon_ports::{LogEntry, LogLevel, Logger, SettingsStore};
 use watermelon_toolchain::{InstallProgress, ProgressSink, ToolchainManager};
@@ -55,6 +56,18 @@ async fn main() {
 }
 
 async fn run(arguments: Arguments) -> Result<(), String> {
+    // A silent update replaces the binaries under this process. The installer
+    // holds the application directory lock for the whole replacement, so a
+    // core started from those binaries leaves before it opens the database or
+    // the pipe: it would otherwise keep the daemon binary busy while Setup
+    // needs to replace it. The toolchain step runs under the same lock and is
+    // the one invocation the installer starts itself.
+    if !arguments.install_toolchain
+        && application_directory().is_some_and(|directory| installer_running(&directory))
+    {
+        return Ok(());
+    }
+
     let data_dir = arguments.data_dir.clone().unwrap_or_else(paths::data_dir);
     std::fs::create_dir_all(&data_dir).map_err(|error| error.to_string())?;
 
