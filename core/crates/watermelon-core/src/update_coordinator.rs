@@ -39,12 +39,19 @@ impl UpdateCoordinator {
             context.logger.clone(),
             context.data_dir.clone(),
         );
+        let initial = UpdateStatus {
+            application: UpdateApplication {
+                current_version: env!("CARGO_PKG_VERSION").to_string(),
+                ..UpdateApplication::default()
+            },
+            ..UpdateStatus::default()
+        };
         Arc::new(Self {
             context,
             scheduler,
             shutdown,
             updates,
-            status: Arc::new(RwLock::new(UpdateStatus::default())),
+            status: Arc::new(RwLock::new(initial)),
             gate: Arc::new(Mutex::new(())),
         })
     }
