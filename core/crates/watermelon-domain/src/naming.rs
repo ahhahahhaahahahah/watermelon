@@ -289,7 +289,11 @@ impl Field {
             }
         }
 
-        value
+        // A field is data, never path structure. A title that contains a slash
+        // must stay one file name; only the literal parts of a template may
+        // create folders. Without this step a colon-and-slash title would land
+        // in a subdirectory of its own.
+        value.replace(['/', '\\'], "_")
     }
 }
 
