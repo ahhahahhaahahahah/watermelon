@@ -22,7 +22,7 @@ use watermelon_domain::{
     TaskState, TransferPhase,
 };
 use watermelon_engine_api::{DownloadRequest, Engine, EngineEvent, EventSink, SharedSink};
-use watermelon_ports::{CoreEvent, CoreWarning, LogEntry, LogLevel, TaskStore};
+use watermelon_ports::{CoreEvent, LogEntry, LogLevel, TaskStore};
 
 use crate::context::{CoreContext, EngineContextError, ToolchainState};
 use crate::progress::ProgressCache;
@@ -53,11 +53,18 @@ pub enum SchedulerCommand {
     ResumeJob(watermelon_domain::JobId),
     CancelJob(watermelon_domain::JobId),
     CancelTask(TaskId),
+    PauseTask(TaskId),
+    ResumeTask(TaskId),
     RetryTask(TaskId),
     RetryFailed(watermelon_domain::JobId),
     /// Removes a job and answers with the store result.
     RemoveJob {
         job_id: JobId,
+        completion: oneshot::Sender<Result<(), String>>,
+    },
+    /// Removes one task and answers with the store result.
+    RemoveTask {
+        task_id: TaskId,
         completion: oneshot::Sender<Result<(), String>>,
     },
     TaskFinished(TaskFinished),
@@ -158,10 +165,19 @@ impl Scheduler {
             SchedulerCommand::ResumeJob(job_id) => self.resume_job(job_id).await,
             SchedulerCommand::CancelJob(job_id) => self.cancel_job(job_id).await,
             SchedulerCommand::CancelTask(task_id) => self.cancel_task(task_id).await,
+            SchedulerCommand::PauseTask(task_id) => self.pause_task(task_id).await,
+            SchedulerCommand::ResumeTask(task_id) => self.resume_task(task_id).await,
             SchedulerCommand::RetryTask(task_id) => self.retry_task(task_id).await,
             SchedulerCommand::RetryFailed(job_id) => self.retry_failed(job_id).await,
             SchedulerCommand::RemoveJob { job_id, completion } => {
                 let result = self.remove_job(job_id).await;
+                let _ = completion.send(result);
+            }
+            SchedulerCommand::RemoveTask {
+                task_id,
+                completion,
+            } => {
+                let result = self.remove_task(task_id).await;
                 let _ = completion.send(result);
             }
             SchedulerCommand::TaskFinished(finished) => self.task_finished(finished).await,
@@ -274,6 +290,11 @@ impl Scheduler {
                 .insert_tasks(&tasks)
                 .await
                 .map_err(|error| error.to_string())?;
+
+            // A card appears only after its preview attempt finished, so the
+            // attempt starts with the task instead of waiting for the interface
+            // to ask for it.
+            self.context.previews.ensure_all(&tasks, &manifest).await;
 
             let materialized = cursor.materialized + tasks.len() as u32;
             self.context
@@ -580,7 +601,63 @@ impl Scheduler {
         }
 
         self.publish_job_progress(finished.job_id);
-        self.settle_job(finished.job_id).await;
+        self.recompute_job_state(finished.job_id).await;
+    }
+
+    /// Recomputes a job from the states of its tasks.
+    ///
+    /// A job is an aggregate: one paused item keeps the job paused, one
+    /// interrupted item keeps it interrupted, and any queued or running item
+    /// keeps it active. Only a job with no work left settles into a result, so
+    /// removing or pausing one card never leaves the job claiming a result.
+    async fn recompute_job_state(&mut self, job_id: watermelon_domain::JobId) {
+        let Some(job) = self.context.store.get_job(job_id).await.ok().flatten() else {
+            return;
+        };
+        let active = self
+            .context
+            .tasks
+            .count_in_states(
+                job_id,
+                &[
+                    TaskState::Pending,
+                    TaskState::Running,
+                    TaskState::Finalizing,
+                ],
+            )
+            .await
+            .unwrap_or(0);
+        if active > 0 {
+            if matches!(job.state, JobState::Paused | JobState::Interrupted) {
+                self.set_job_state(job_id, JobState::Queued).await;
+            }
+            return;
+        }
+        let paused = self
+            .context
+            .tasks
+            .count_in_states(job_id, &[TaskState::Paused])
+            .await
+            .unwrap_or(0);
+        if paused > 0 {
+            if job.state != JobState::Paused {
+                self.set_job_state(job_id, JobState::Paused).await;
+            }
+            return;
+        }
+        let interrupted = self
+            .context
+            .tasks
+            .count_in_states(job_id, &[TaskState::Interrupted])
+            .await
+            .unwrap_or(0);
+        if interrupted > 0 {
+            if job.state != JobState::Interrupted {
+                self.set_job_state(job_id, JobState::Interrupted).await;
+            }
+            return;
+        }
+        self.settle_job(job_id).await;
     }
 
     /// Marks a job terminal when no work remains.
@@ -832,6 +909,156 @@ impl Scheduler {
         }
     }
 
+    /// Pauses one task.
+    ///
+    /// A running task is stopped through its token and parks itself with its
+    /// staging intact; a task that is not running moves to the paused state
+    /// directly. The job follows the set of its tasks, so a playlist with one
+    /// paused item stays usable.
+    async fn pause_task(&mut self, task_id: TaskId) {
+        if let Some(active) = self.active.get(&task_id) {
+            active.stop_reason.store(STOP_PAUSE, Ordering::SeqCst);
+            if !active.postprocessing.load(Ordering::SeqCst) {
+                active.cancel.cancel();
+            }
+            return;
+        }
+        let Ok(Some(task)) = self.context.tasks.get_task(task_id).await else {
+            return;
+        };
+        let mut updated = task.clone();
+        if updated.state.can_transition_to(TaskState::Paused) {
+            updated.state = TaskState::Paused;
+            updated.updated_at = Utc::now();
+            let _ = self.context.tasks.update_task(&updated).await;
+            self.context.events.publish(CoreEvent::TaskChanged(updated));
+            self.recompute_job_state(task.job_id).await;
+        }
+    }
+
+    /// Returns one task to the queue.
+    async fn resume_task(&mut self, task_id: TaskId) {
+        let Ok(Some(task)) = self.context.tasks.get_task(task_id).await else {
+            return;
+        };
+        let mut updated = task.clone();
+        if updated.state.can_transition_to(TaskState::Pending) {
+            updated.state = TaskState::Pending;
+            updated.attempts = 0;
+            updated.error = None;
+            updated.finished_at = None;
+            updated.updated_at = Utc::now();
+            let _ = self.context.tasks.update_task(&updated).await;
+            self.context.events.publish(CoreEvent::TaskChanged(updated));
+            self.set_job_state(task.job_id, JobState::Queued).await;
+        }
+    }
+
+    /// Removes one task and every trace of it.
+    ///
+    /// An active runner is cancelled and awaited first, so its staging is not
+    /// deleted under a running process. The downloaded file of a finished task
+    /// lives outside staging and stays, together with its library record. When
+    /// the last task of a job is removed, the job row goes with it.
+    async fn remove_task(&mut self, task_id: TaskId) -> Result<(), String> {
+        let Some(task) = self
+            .context
+            .tasks
+            .get_task(task_id)
+            .await
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(());
+        };
+        let job_id = task.job_id;
+        let was_active = matches!(
+            task.state,
+            TaskState::Pending
+                | TaskState::Running
+                | TaskState::Finalizing
+                | TaskState::Paused
+                | TaskState::Interrupted
+        );
+
+        if let Some(mut active) = self.active.remove(&task_id) {
+            active.stop_reason.store(STOP_CANCEL, Ordering::SeqCst);
+            active.cancel.cancel();
+            if let Some(handle) = active.handle.take() {
+                let _ = tokio::time::timeout(REMOVE_GRACE, handle).await;
+            }
+        }
+
+        // A runner that was already finalizing can finish while the card is
+        // being removed. The user cancelled the item, so the record and the
+        // files it produced are discarded as well.
+        if was_active {
+            self.discard_library(task_id).await;
+        }
+
+        self.context
+            .tasks
+            .delete_task(task_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        self.context.previews.cache().remove(task_id);
+        self.context.events.publish(CoreEvent::TaskRemoved(task_id));
+
+        let remaining = self
+            .context
+            .store
+            .count_tasks(job_id, &[])
+            .await
+            .unwrap_or(0);
+        if remaining > 0 {
+            self.recompute_job_state(job_id).await;
+            return Ok(());
+        }
+
+        if let Ok(Some(job)) = self.context.store.get_job(job_id).await {
+            if let Ok((root, _)) = self.resolve_output_root(&job).await {
+                let _ = self
+                    .context
+                    .fs
+                    .remove_dir_all(&job_staging_dir(&root, job_id))
+                    .await;
+            }
+        }
+        self.context
+            .store
+            .delete_job(job_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        self.context.progress.clear_job(job_id);
+        self.context.events.publish(CoreEvent::JobRemoved(job_id));
+        Ok(())
+    }
+
+    /// Removes the library record and files of a task the user cancelled.
+    ///
+    /// A runner that passed the cancellation check can still finalize. The
+    /// record would otherwise describe a file the user removed from the queue,
+    /// so it is trashed together with its artifacts.
+    async fn discard_library(&self, task_id: TaskId) {
+        let Ok(entries) = self.context.library.entries_for_tasks(&[task_id]).await else {
+            return;
+        };
+        for entry in entries {
+            for artifact in &entry.artifacts {
+                if let Ok(Some(root)) = self.context.output_roots.get(artifact.root_id).await {
+                    let path = root.path.join(artifact.relative_path.to_path_buf());
+                    if let Err(error) = self.context.shell.trash(&path) {
+                        self.context.logger.log(
+                            LogEntry::new(LogLevel::Warn, "scheduler", "file removal failed")
+                                .field("path", path.to_string_lossy().to_string())
+                                .field("error", error),
+                        );
+                    }
+                }
+            }
+            let _ = self.context.library.delete(entry.id).await;
+        }
+    }
+
     async fn retry_task(&mut self, task_id: TaskId) {
         if let Ok(Some(task)) = self.context.tasks.get_task(task_id).await {
             if task.state.can_transition_to(TaskState::Pending) {
@@ -929,6 +1156,12 @@ impl Scheduler {
                 }
             })
             .await;
+        }
+
+        if let Ok(tasks) = self.context.tasks.list_tasks(job_id, 0, 10_000).await {
+            for task in tasks {
+                self.context.previews.cache().remove(task.id);
+            }
         }
 
         self.context
@@ -1050,6 +1283,7 @@ async fn run_task(run: TaskRun) -> TaskOutcome {
             };
         }
     };
+    let mut engine_context = engine_context;
 
     let sink_downloaded = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let sink_total = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -1080,21 +1314,76 @@ async fn run_task(run: TaskRun) -> TaskOutcome {
         output_root: output_root.clone(),
     };
 
-    let cookie_session = engine_context.cookies.clone();
-    let download_result = engine.download(request, engine_context, sink.clone()).await;
+    // A rejected session is repaired from the browser profile and the transfer
+    // is repeated once with a fresh cookie file. The retry is bounded: a second
+    // rejection is a real authentication failure that reaches the user.
+    let mut cookie_retried = false;
+    let download_result = loop {
+        let refresh_context = engine_context.clone();
+        let cookie_session = engine_context.cookies.clone();
+        let result = engine
+            .download(request.clone(), engine_context, sink.clone())
+            .await;
 
-    // A download rotates the site session cookies. Persist the file before the
-    // materialized copy is dropped, otherwise the stored jar goes stale after
-    // the first request and the next one fails with an authentication wall.
-    if let Some(cookies) = &cookie_session {
-        if let Err(error) = context.network.persist_materialized(cookies).await {
-            context.logger.log(
-                LogEntry::new(LogLevel::Warn, "network", "cookie jar refresh failed")
-                    .field("task_id", task.id.to_string())
-                    .field("error", error),
-            );
+        // A download rotates the site session cookies. Persist the file before
+        // the materialized copy is dropped, otherwise the stored jar goes stale
+        // after the first request and the next one fails with an authentication
+        // wall.
+        if let Some(cookies) = &cookie_session {
+            if let Err(error) = context.network.persist_materialized(cookies).await {
+                context.logger.log(
+                    LogEntry::new(LogLevel::Warn, "network", "cookie jar refresh failed")
+                        .field("task_id", task.id.to_string())
+                        .field("error", error),
+                );
+            }
         }
-    }
+
+        let rejected = result
+            .as_ref()
+            .err()
+            .map(|error| {
+                matches!(
+                    error.kind(),
+                    EngineErrorKind::Authentication | EngineErrorKind::Cookies
+                )
+            })
+            .unwrap_or(false);
+        if cookie_retried || !rejected {
+            break result;
+        }
+        let Some(jar_id) = cookie_session.as_ref().and_then(|cookies| cookies.jar_id()) else {
+            break result;
+        };
+        match context
+            .network
+            .refresh(engine.as_ref(), &refresh_context, jar_id)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => break result,
+            Err(error) => {
+                context.logger.log(
+                    LogEntry::new(LogLevel::Warn, "network", "cookie jar refresh failed")
+                        .field("task_id", task.id.to_string())
+                        .field("error", error),
+                );
+                break result;
+            }
+        }
+        engine_context = match context
+            .engine_context_with_network_for(
+                &engine.descriptor().id,
+                toolchain.as_ref(),
+                cancel.clone(),
+            )
+            .await
+        {
+            Ok(value) => value,
+            Err(_) => break result,
+        };
+        cookie_retried = true;
+    };
 
     context.logger.log(
         LogEntry::new(LogLevel::Debug, "scheduler", "engine finished")
@@ -1334,50 +1623,43 @@ struct TaskSink {
 
 impl EventSink for TaskSink {
     fn emit(&self, event: EngineEvent) {
-        match event {
-            EngineEvent::Progress(mut progress) => {
-                if progress.phase == TransferPhase::Postprocessing {
-                    self.postprocessing.store(true, Ordering::SeqCst);
-                }
-                if let Some(downloaded) = progress.downloaded_bytes {
-                    self.downloaded
-                        .store(downloaded, std::sync::atomic::Ordering::Relaxed);
-                }
-                if let Some(total) = progress.total_bytes {
-                    self.total
-                        .store(total, std::sync::atomic::Ordering::Relaxed);
-                }
-                progress.task_id = self.task_id;
-                progress.job_id = self.job_id;
-                progress.item_index = self.item_index;
-                progress.item_count = self.item_count;
-                self.context.progress.update_task(progress.clone());
+        let EngineEvent::Progress(mut progress) = event else {
+            return;
+        };
+        if progress.phase == TransferPhase::Postprocessing {
+            self.postprocessing.store(true, Ordering::SeqCst);
+        }
+        if let Some(downloaded) = progress.downloaded_bytes {
+            self.downloaded
+                .store(downloaded, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(total) = progress.total_bytes {
+            self.total
+                .store(total, std::sync::atomic::Ordering::Relaxed);
+        }
+        progress.task_id = self.task_id;
+        progress.job_id = self.job_id;
+        progress.item_index = self.item_index;
+        progress.item_count = self.item_count;
+        self.context.progress.update_task(progress.clone());
 
-                let should_emit = {
-                    let mut last = match self.last_emit.lock() {
-                        Ok(guard) => guard,
-                        Err(_) => return,
-                    };
-                    match *last {
-                        Some(at) if at.elapsed() < PROGRESS_INTERVAL => false,
-                        _ => {
-                            *last = Some(Instant::now());
-                            true
-                        }
-                    }
-                };
-                if should_emit {
-                    self.context
-                        .events
-                        .publish(CoreEvent::TaskProgress(progress));
+        let should_emit = {
+            let mut last = match self.last_emit.lock() {
+                Ok(guard) => guard,
+                Err(_) => return,
+            };
+            match *last {
+                Some(at) if at.elapsed() < PROGRESS_INTERVAL => false,
+                _ => {
+                    *last = Some(Instant::now());
+                    true
                 }
             }
-            EngineEvent::Warning { code, message } => {
-                self.context
-                    .events
-                    .publish(CoreEvent::Warning(CoreWarning { code, message }));
-            }
-            _ => {}
+        };
+        if should_emit {
+            self.context
+                .events
+                .publish(CoreEvent::TaskProgress(progress));
         }
     }
 }

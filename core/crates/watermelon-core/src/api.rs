@@ -16,8 +16,8 @@ use tokio_util::sync::CancellationToken;
 use watermelon_application::{build_job, BuildJobParams};
 use watermelon_domain::{
     render_path, AppSettings, CookieBrowser, CookieJarId, DownloadOptions, Job, JobId, JobSource,
-    JobState, LibraryEntryId, OutputRoot, OutputRootId, ProbeId, Profile, ProfileId, Quality,
-    SafeRelativePath, SponsorBlockMode, TemplateContext,
+    JobState, LibraryEntry, LibraryEntryId, OutputRoot, OutputRootId, ProbeId, Profile, ProfileId,
+    Quality, SafeRelativePath, SponsorBlockMode, Task, TaskId, TemplateContext,
 };
 use watermelon_ipc::proto::request;
 use watermelon_ipc::proto::{
@@ -185,6 +185,52 @@ impl ApiService {
             .collect()
     }
 
+    /// Serializes tasks with their preview and library state.
+    ///
+    /// The downloads section renders one card per task, so every card needs the
+    /// same data: the preview the core downloaded, the library record of a
+    /// finished file and the path that open, reveal and drag act on. Sizes,
+    /// records and roots are fetched once for the whole batch.
+    async fn task_dtos(&self, tasks: &[Task]) -> Vec<TaskDto> {
+        if tasks.is_empty() {
+            return Vec::new();
+        }
+        let ids: Vec<TaskId> = tasks.iter().map(|task| task.id).collect();
+        let sizes = self
+            .context
+            .library
+            .sizes_for_tasks(&ids)
+            .await
+            .unwrap_or_default();
+        let entries = self
+            .context
+            .library
+            .entries_for_tasks(&ids)
+            .await
+            .unwrap_or_default();
+        let roots = self.root_paths().await;
+        let mut by_task: HashMap<TaskId, &LibraryEntry> = HashMap::new();
+        for entry in &entries {
+            by_task.entry(entry.task_id).or_insert(entry);
+        }
+        tasks
+            .iter()
+            .map(|task| {
+                let entry = by_task.get(&task.id).copied();
+                let mut dto = mapping::task_to_dto(
+                    task,
+                    sizes.get(&task.id).copied().unwrap_or(0),
+                    &self.context.previews.cache().state(task.id),
+                    entry.map(|value| value.id),
+                );
+                if let Some(entry) = entry {
+                    dto.primary_path = primary_path(entry, &roots);
+                }
+                dto
+            })
+            .collect()
+    }
+
     async fn toolchain_list(&self) -> ToolchainListDto {
         let records = self
             .context
@@ -315,6 +361,17 @@ impl RequestHandler for ApiService {
             }
             request::Kind::JobsRemove(payload) => self.jobs_remove(payload.job_id).await,
             request::Kind::TasksList(payload) => self.tasks_list(payload).await,
+            request::Kind::TasksRecent(payload) => {
+                let tasks = self
+                    .context
+                    .tasks
+                    .recent_tasks(payload.limit.clamp(1, 1000))
+                    .await
+                    .unwrap_or_default();
+                let total = tasks.len() as u64;
+                let dtos = self.task_dtos(&tasks).await;
+                Self::ok(response::Kind::Tasks(TaskListDto { tasks: dtos, total }))
+            }
             request::Kind::TasksGet(payload) => self.task_get(payload.task_id).await,
             request::Kind::TasksRetry(payload) => match payload.task_id.parse() {
                 Ok(id) => {
@@ -330,6 +387,21 @@ impl RequestHandler for ApiService {
                 }
                 Err(_) => Self::error("request.invalid_id", "task id is malformed"),
             },
+            request::Kind::TasksPause(payload) => match payload.task_id.parse() {
+                Ok(id) => {
+                    let _ = self.scheduler.send(SchedulerCommand::PauseTask(id)).await;
+                    Self::empty()
+                }
+                Err(_) => Self::error("request.invalid_id", "task id is malformed"),
+            },
+            request::Kind::TasksResume(payload) => match payload.task_id.parse() {
+                Ok(id) => {
+                    let _ = self.scheduler.send(SchedulerCommand::ResumeTask(id)).await;
+                    Self::empty()
+                }
+                Err(_) => Self::error("request.invalid_id", "task id is malformed"),
+            },
+            request::Kind::TasksRemove(payload) => self.tasks_remove(payload.task_id).await,
             request::Kind::LibrarySearch(payload) => {
                 let entries = self
                     .context
@@ -483,16 +555,7 @@ impl ApiService {
             .recent_tasks(SNAPSHOT_TASKS)
             .await
             .unwrap_or_default();
-        let sizes = self
-            .context
-            .library
-            .sizes_for_tasks(&tasks.iter().map(|task| task.id).collect::<Vec<_>>())
-            .await
-            .unwrap_or_default();
-        let task_dtos: Vec<TaskDto> = tasks
-            .iter()
-            .map(|task| mapping::task_to_dto(task, sizes.get(&task.id).copied().unwrap_or(0)))
-            .collect();
+        let task_dtos = self.task_dtos(&tasks).await;
 
         let entries = self
             .context
@@ -747,22 +810,13 @@ impl ApiService {
             .list_tasks(job_id, payload.offset, payload.limit.clamp(1, 500))
             .await
             .unwrap_or_default();
-        let sizes = self
-            .context
-            .library
-            .sizes_for_tasks(&tasks.iter().map(|task| task.id).collect::<Vec<_>>())
-            .await
-            .unwrap_or_default();
         let total = self
             .context
             .store
             .count_tasks(job_id, &[])
             .await
             .unwrap_or(0);
-        let dtos = tasks
-            .iter()
-            .map(|task| mapping::task_to_dto(task, sizes.get(&task.id).copied().unwrap_or(0)))
-            .collect();
+        let dtos = self.task_dtos(&tasks).await;
         Self::ok(response::Kind::Tasks(TaskListDto { tasks: dtos, total }))
     }
 
@@ -771,18 +825,40 @@ impl ApiService {
             return Self::error("request.invalid_id", "task id is malformed");
         };
         match self.context.tasks.get_task(id).await {
-            Ok(Some(task)) => {
-                let sizes = self
-                    .context
-                    .library
-                    .sizes_for_tasks(&[task.id])
-                    .await
-                    .unwrap_or_default();
-                let size = sizes.get(&task.id).copied().unwrap_or(0);
-                Self::ok(response::Kind::Task(mapping::task_to_dto(&task, size)))
-            }
+            Ok(Some(task)) => match self.task_dtos(std::slice::from_ref(&task)).await.pop() {
+                Some(dto) => Self::ok(response::Kind::Task(dto)),
+                None => Self::error("task.not_found", "task does not exist"),
+            },
             Ok(None) => Self::error("task.not_found", "task does not exist"),
             Err(error) => Self::error("store.error", error.to_string()),
+        }
+    }
+
+    /// Removes one task through the scheduler.
+    ///
+    /// The scheduler owns the runner, so it cancels the process and deletes the
+    /// row before the answer. A removed task also drops its preview; the
+    /// downloaded file and its library record stay.
+    async fn tasks_remove(&self, task_id: String) -> Response {
+        let Ok(id) = task_id.parse::<TaskId>() else {
+            return Self::error("request.invalid_id", "task id is malformed");
+        };
+        let (completion, result) = oneshot::channel();
+        if self
+            .scheduler
+            .send(SchedulerCommand::RemoveTask {
+                task_id: id,
+                completion,
+            })
+            .await
+            .is_err()
+        {
+            return Self::error("scheduler.unavailable", "the scheduler is not running");
+        }
+        match result.await {
+            Ok(Ok(())) => Self::empty(),
+            Ok(Err(error)) => Self::error("store.error", error),
+            Err(_) => Self::error("scheduler.unavailable", "the scheduler did not answer"),
         }
     }
 
@@ -1070,13 +1146,20 @@ impl ApiService {
         let jars = self.context.network.list().await.unwrap_or_default();
         // The badge follows the stored list: an id that no longer resolves is
         // never reported as active, so the page cannot claim a jar the core is
-        // unable to materialize.
-        let active = selected.filter(|id| jars.iter().any(|jar| jar.id == *id));
+        // unable to materialize. A row whose encrypted contents are gone is
+        // reported as unusable instead of being offered as a choice.
+        let mut rows = Vec::with_capacity(jars.len());
+        let mut active = None;
+        for jar in &jars {
+            let usable = self.context.network.usable(jar.id).await;
+            let is_active = usable && selected == Some(jar.id);
+            if is_active {
+                active = Some(jar.id);
+            }
+            rows.push(mapping::cookie_jar_to_dto(jar, is_active, usable));
+        }
         Self::ok(response::Kind::Cookies(CookieJarListDto {
-            jars: jars
-                .iter()
-                .map(|jar| mapping::cookie_jar_to_dto(jar, active == Some(jar.id)))
-                .collect(),
+            jars: rows,
             active_jar_id: active.map(|id| id.to_string()).unwrap_or_default(),
         }))
     }
@@ -1423,6 +1506,21 @@ impl ApiService {
     }
 }
 
+/// Absolute path of the primary artifact of a library entry.
+fn primary_path(entry: &LibraryEntry, roots: &HashMap<OutputRootId, std::path::PathBuf>) -> String {
+    let Some(primary) = entry.primary_artifact() else {
+        return String::new();
+    };
+    roots
+        .get(&primary.root_id)
+        .map(|root| {
+            root.join(primary.relative_path.to_path_buf())
+                .to_string_lossy()
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
 /// Wire form of the configured output root.
 fn output_root_dto(root: &OutputRoot) -> OutputRootDto {
     OutputRootDto {
@@ -1441,7 +1539,10 @@ fn output_root_dto(root: &OutputRoot) -> OutputRootDto {
 /// hardcoded preset table.
 fn quick_download_options(settings: &AppSettings) -> DownloadOptions {
     let mut options = DownloadOptions::default();
-    if settings.quick_download.height_cap {
+    if settings.quick_download.audio_only {
+        options.quality = Quality::Audio;
+        options.audio_format = settings.quick_download.audio_format;
+    } else if settings.quick_download.height_cap {
         options.quality = Quality::Height(settings.quick_download.height);
     }
     if settings.quick_download.remove_ads {

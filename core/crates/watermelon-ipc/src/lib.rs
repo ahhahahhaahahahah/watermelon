@@ -24,7 +24,7 @@ pub use server::{ConnectionObserver, CoreEventBus, IpcServer, RequestHandler};
 /// A client negotiates the major version and uses the minor version to know
 /// which optional additions the core supports.
 pub const PROTOCOL_MAJOR: u32 = 1;
-pub const PROTOCOL_MINOR: u32 = 4;
+pub const PROTOCOL_MINOR: u32 = 5;
 
 /// Human readable protocol version reported by diagnostics and the CLI.
-pub const PROTOCOL_VERSION: &str = "1.4";
+pub const PROTOCOL_VERSION: &str = "1.5";

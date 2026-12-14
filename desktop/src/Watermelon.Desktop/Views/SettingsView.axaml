@@ -24,17 +24,6 @@
 
       <Border Classes="card">
         <StackPanel Spacing="12">
-          <TextBlock Text="{loc:Loc settings.output_root}" Classes="h2" />
-          <TextBlock Text="{Binding OutputRootPath}" Classes="caption mono"
-                     TextTrimming="CharacterEllipsis" />
-          <Button Classes="primary" HorizontalAlignment="Left" Click="OnBrowseOutputRoot">
-            <TextBlock Text="{loc:Loc settings.change_folder}" />
-          </Button>
-        </StackPanel>
-      </Border>
-
-      <Border Classes="card">
-        <StackPanel Spacing="12">
           <TextBlock Text="{loc:Loc settings.appearance}" Classes="h2" />
           <Grid ColumnDefinitions="*,Auto">
             <TextBlock Grid.Column="0" Text="{loc:Loc settings.theme}" VerticalAlignment="Center" />
@@ -135,7 +124,8 @@
               </Button>
             </Grid>
             <!-- The badge has a fixed column so selecting a jar never changes
-                 the width of the row or the position of its actions. -->
+                 the width of the row or the position of its actions. A jar whose
+                 encrypted contents are gone cannot be selected. -->
             <ItemsControl ItemsSource="{Binding CookieJars}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="models:CookieJarRow">
@@ -143,6 +133,9 @@
                     <StackPanel Grid.Column="0" Spacing="2">
                       <TextBlock Text="{Binding Source}" />
                       <TextBlock Text="{Binding CookieLabel}" Classes="caption mono" />
+                      <TextBlock Text="{loc:Loc settings.cookies_unusable}" Classes="caption"
+                                 Foreground="{DynamicResource WarningBrush}"
+                                 IsVisible="{Binding !Usable}" />
                     </StackPanel>
                     <Border Grid.Column="1" Classes="pill" Width="66"
                             Margin="8,0" HorizontalAlignment="Right"
@@ -154,7 +147,8 @@
                                 VerticalAlignment="Center">
                       <Button Classes="ghost cookie-action"
                               Command="{Binding $parent[ItemsControl].((vm:SettingsViewModel)DataContext).UseCookieCommand}"
-                              CommandParameter="{Binding}">
+                              CommandParameter="{Binding}"
+                              IsEnabled="{Binding Usable}">
                         <TextBlock Text="{loc:Loc settings.cookies_use}" Classes="caption" />
                       </Button>
                       <Button Classes="ghost danger cookie-action"
@@ -172,59 +166,30 @@
         </StackPanel>
       </Border>
 
-      <!-- One card groups the secondary configuration. The order follows how
-           often each block is used: quick download defaults first, then the
-           session switch, then diagnostics and the release channel. -->
+      <!-- One card groups the secondary configuration. The download defaults
+           live in the parameters card on the add page, so this block only holds
+           the session switch, the log folder and the release channel. -->
       <Border Classes="card">
         <StackPanel Spacing="16">
           <TextBlock Text="{loc:Loc settings.other}" Classes="h2" />
-
-          <StackPanel Spacing="10">
-            <TextBlock Text="{loc:Loc settings.quick}" FontWeight="SemiBold" />
-            <StackPanel Orientation="Horizontal" Spacing="10">
-              <CheckBox Content="{loc:Loc settings.quick_cap}"
-                        IsChecked="{Binding QuickHeightCap}" />
-              <ComboBox Width="110"
-                        ItemsSource="{Binding QuickHeights}"
-                        SelectedItem="{Binding SelectedQuickHeight}"
-                        IsEnabled="{Binding QuickHeightCap}">
-                <ComboBox.ItemTemplate>
-                  <DataTemplate x:DataType="vm:SettingOption">
-                    <TextBlock Text="{Binding Label}" />
-                  </DataTemplate>
-                </ComboBox.ItemTemplate>
-              </ComboBox>
-            </StackPanel>
-            <CheckBox Content="{loc:Loc settings.quick_remove_ads}"
-                      IsChecked="{Binding QuickRemoveAds}" />
-          </StackPanel>
-
-          <Border Height="1" Background="{DynamicResource Border}" />
 
           <CheckBox Content="{loc:Loc settings.autostart}" IsChecked="{Binding Autostart}" />
 
           <Border Height="1" Background="{DynamicResource Border}" />
 
-          <StackPanel Spacing="10">
-            <TextBlock Text="{loc:Loc settings.logs}" FontWeight="SemiBold" />
-            <Button HorizontalAlignment="Left" Command="{Binding OpenLogsCommand}">
+          <StackPanel Orientation="Horizontal" Spacing="10">
+            <Button Command="{Binding OpenLogsCommand}">
               <TextBlock Text="{loc:Loc settings.logs_open}" />
             </Button>
-          </StackPanel>
-
-          <Border Height="1" Background="{DynamicResource Border}" />
-
-          <StackPanel Spacing="10">
-            <TextBlock Text="{loc:Loc settings.updates}" FontWeight="SemiBold" />
-            <Button Classes="primary" HorizontalAlignment="Left"
+            <Button Classes="primary"
                     Command="{Binding CheckUpdatesCommand}"
                     IsEnabled="{Binding !IsCheckingUpdates}">
               <TextBlock Text="{loc:Loc settings.update_check}" />
             </Button>
-            <TextBlock Text="{loc:Loc settings.update_hint}" Classes="caption" />
-            <TextBlock Text="{Binding UpdateStatus}" Classes="caption"
-                       IsVisible="{Binding UpdateStatus, Converter={StaticResource NotEmpty}}" />
           </StackPanel>
+          <TextBlock Text="{loc:Loc settings.update_hint}" Classes="caption" />
+          <TextBlock Text="{Binding UpdateStatus}" Classes="caption"
+                     IsVisible="{Binding UpdateStatus, Converter={StaticResource NotEmpty}}" />
         </StackPanel>
       </Border>
 

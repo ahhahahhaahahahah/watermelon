@@ -1,5 +1,4 @@
 using System.Collections.ObjectModel;
-using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Watermelon.CoreClient;
@@ -16,10 +15,10 @@ namespace Watermelon.Desktop.ViewModels;
 /// Every control applies its value immediately. The page sends a settings patch
 /// carrying only the fields the user changed, so two clients cannot overwrite
 /// each other's unrelated settings and internal values never travel through the
-/// UI. Theme, language, proxy, cookies and quick download defaults are separate
-/// blocks: changing one never rewrites another. Validation stays in the core: a
-/// rejected patch is shown and the page reloads the stored state, so a control
-/// never keeps a value the core refused.
+/// UI. Theme, language, proxy and cookies are separate blocks: changing one
+/// never rewrites another. Validation stays in the core: a rejected patch is
+/// shown and the page reloads the stored state, so a control never keeps a value
+/// the core refused.
 ///
 /// Proxy and cookies are switches over the same stored configuration. Turning a
 /// switch off keeps the endpoint and the selected jar, so enabling it again
@@ -34,11 +33,9 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
 
     private readonly CoreHostService _host;
     private readonly ThemeService _themeService;
-    private readonly SemaphoreSlim _persist = new(1, 1);
-    private int _writeVersion;
+    private readonly SettingsWriter _writer;
     private bool _applying;
     private bool _networkLoaded;
-    private bool _disposed;
     private UpdateStatusDto? _lastUpdate;
 
     [ObservableProperty]
@@ -49,9 +46,6 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty]
     private SettingOption? _selectedLanguage;
-
-    [ObservableProperty]
-    private string _outputRootPath = string.Empty;
 
     [ObservableProperty]
     private bool _proxyEnabled;
@@ -111,15 +105,6 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     private bool _isCheckingUpdates;
 
     [ObservableProperty]
-    private bool _quickHeightCap;
-
-    [ObservableProperty]
-    private SettingOption? _selectedQuickHeight;
-
-    [ObservableProperty]
-    private bool _quickRemoveAds;
-
-    [ObservableProperty]
     private string _installedVersion = string.Empty;
 
     [ObservableProperty]
@@ -132,6 +117,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     {
         _host = host;
         _themeService = theme;
+        _writer = new SettingsWriter(host, Apply, SetError, ReloadAsync);
         Themes = new ObservableCollection<SettingOption>
         {
             new("system", Localizer.Instance["settings.theme.system"]),
@@ -153,9 +139,6 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     public ObservableCollection<SettingOption> Themes { get; }
 
     public ObservableCollection<SettingOption> Languages { get; }
-
-    /// <summary>Video heights a quick download can be pinned to.</summary>
-    public ObservableCollection<SettingOption> QuickHeights { get; } = new();
 
     public string[] ProxySchemes { get; } = { "http", "https", "socks5", "socks5h" };
 
@@ -185,12 +168,6 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
             Impersonate = network.Impersonate;
             ProxyPassword = string.Empty;
             ClearProxyPassword = false;
-            QuickHeightCap = settings.QuickDownloadHeightCap;
-            QuickRemoveAds = settings.QuickDownloadRemoveAds;
-            if (settings.QuickDownloadHeight > 0)
-            {
-                SelectQuickHeight(settings.QuickDownloadHeight);
-            }
             _networkLoaded = true;
         }
         finally
@@ -198,49 +175,6 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
             _applying = false;
         }
         ApplyLanguage(SelectedLanguage?.Value ?? "system");
-    }
-
-    /// <summary>
-    /// Publishes the video heights the core accepts.
-    ///
-    /// The catalog owns the list, so a change in the supported presets reaches
-    /// the page without a client change. The current selection survives a
-    /// rebuild, and a stored height that is not in the catalog is kept.
-    /// </summary>
-    public void ApplyOptionsCatalog(DownloadOptionsCatalogDto? catalog)
-    {
-        if (catalog is null || catalog.VideoHeights.Count == 0)
-        {
-            return;
-        }
-        var values = catalog.VideoHeights
-            .Where(height => height > 0)
-            .Select(height => new SettingOption(
-                height.ToString(CultureInfo.InvariantCulture),
-                $"{height}p"))
-            .ToList();
-        if (values
-            .Select(option => option.Value)
-            .SequenceEqual(QuickHeights.Select(option => option.Value)))
-        {
-            return;
-        }
-        var current = SelectedQuickHeight?.Value;
-        _applying = true;
-        try
-        {
-            QuickHeights.Clear();
-            foreach (var option in values)
-            {
-                QuickHeights.Add(option);
-            }
-            SelectedQuickHeight = QuickHeights.FirstOrDefault(option => option.Value == current)
-                ?? QuickHeights.FirstOrDefault();
-        }
-        finally
-        {
-            _applying = false;
-        }
     }
 
     /// <summary>Records the running application version shown in the update block.</summary>
@@ -300,23 +234,6 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         return options[0];
     }
 
-    /// <summary>
-    /// Selects a height in the quick download list, adding it when the catalog
-    /// does not offer it. A stored value must survive a catalog that arrives
-    /// after the settings snapshot.
-    /// </summary>
-    private void SelectQuickHeight(uint height)
-    {
-        var value = height.ToString(CultureInfo.InvariantCulture);
-        var option = QuickHeights.FirstOrDefault(item => item.Value == value);
-        if (option is null)
-        {
-            option = new SettingOption(value, $"{value}p");
-            QuickHeights.Add(option);
-        }
-        SelectedQuickHeight = option;
-    }
-
     partial void OnAutostartChanged(bool value)
     {
         if (_applying)
@@ -337,7 +254,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         {
             return;
         }
-        _ = PersistAsync(new SettingsPatch { Theme = value.Value });
+        _ = _writer.SaveAsync(new SettingsPatch { Theme = value.Value });
     }
 
     partial void OnSelectedLanguageChanged(SettingOption? value)
@@ -351,36 +268,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         {
             return;
         }
-        _ = PersistAsync(new SettingsPatch { Language = value.Value });
-    }
-
-    partial void OnQuickHeightCapChanged(bool value)
-    {
-        if (_applying)
-        {
-            return;
-        }
-        _ = PersistAsync(new SettingsPatch { QuickDownloadHeightCap = value });
-    }
-
-    partial void OnQuickRemoveAdsChanged(bool value)
-    {
-        if (_applying)
-        {
-            return;
-        }
-        _ = PersistAsync(new SettingsPatch { QuickDownloadRemoveAds = value });
-    }
-
-    partial void OnSelectedQuickHeightChanged(SettingOption? value)
-    {
-        if (_applying
-            || value is null
-            || !uint.TryParse(value.Value, out var height))
-        {
-            return;
-        }
-        _ = PersistAsync(new SettingsPatch { QuickDownloadHeight = height });
+        _ = _writer.SaveAsync(new SettingsPatch { Language = value.Value });
     }
 
     partial void OnProxyEnabledChanged(bool value) => _ = PersistProxyAsync();
@@ -421,8 +309,8 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     /// Sends only the proxy block.
     ///
     /// The page never assembles a full network snapshot: a patch that carried
-    /// every field would rewrite the cookie selection whenever the theme, the
-    /// language or a quick download default changed.
+    /// every field would rewrite the cookie selection whenever the theme or the
+    /// language changed.
     /// </summary>
     private Task PersistProxyAsync(string password = "", bool clearPassword = false)
     {
@@ -430,7 +318,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         {
             return Task.CompletedTask;
         }
-        return PersistAsync(
+        return _writer.SaveAsync(
             new SettingsPatch { Proxy = BuildProxyPatch() },
             password,
             clearPassword);
@@ -443,7 +331,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         {
             return Task.CompletedTask;
         }
-        return PersistAsync(new SettingsPatch { Cookies = BuildCookiePatch() });
+        return _writer.SaveAsync(new SettingsPatch { Cookies = BuildCookiePatch() });
     }
 
     /// <summary>Sends only the browser impersonation target.</summary>
@@ -453,12 +341,12 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         {
             return Task.CompletedTask;
         }
-        return PersistAsync(new SettingsPatch { Impersonate = Impersonate.Trim() });
+        return _writer.SaveAsync(new SettingsPatch { Impersonate = Impersonate.Trim() });
     }
 
     private async Task PersistAutostartAsync(bool value)
     {
-        var applied = await PersistAsync(new SettingsPatch { Autostart = value });
+        var applied = await _writer.SaveAsync(new SettingsPatch { Autostart = value });
         if (applied)
         {
             Windows.WindowsIntegration.SetAutostart(value);
@@ -466,83 +354,12 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>
-    /// Sends a patch and applies the returned snapshot.
-    ///
-    /// Patches are serialized and only the newest response is applied: a slow
-    /// answer to an older patch must not overwrite a value the user changed
-    /// afterwards. A rejected patch reloads the stored state.
-    /// </summary>
-    private async Task<bool> PersistAsync(
-        SettingsPatch patch,
-        string password = "",
-        bool clearPassword = false)
-    {
-        if (_disposed)
-        {
-            return false;
-        }
-        var version = Interlocked.Increment(ref _writeVersion);
-        Error = string.Empty;
-        var acquired = false;
-        try
-        {
-            await _persist.WaitAsync();
-            acquired = true;
-            var response = Responses.EnsureSuccess(
-                await _host.CallAsync(
-                        Requests.SettingsPatch(patch, password, clearPassword),
-                        CancellationToken.None)
-                    );
-            if (version == _writeVersion && response.KindCase == Response.KindOneofCase.Settings)
-            {
-                await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(
-                    () => Apply(response.Settings));
-            }
-            return true;
-        }
-        catch (Exception error)
-        {
-            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => SetError(error));
-            await ReloadAsync();
-            return false;
-        }
-        finally
-        {
-            if (acquired && !_disposed)
-            {
-                _persist.Release();
-            }
-        }
-    }
-
-    /// <summary>
     /// Reloads the stored settings after a rejected patch.
     ///
-    /// A newer patch may already be queued, so the reload is skipped when the
-    /// write generation moved on.
+    /// A newer patch may already be queued, so the writer skips this reload when
+    /// the write generation moved on.
     /// </summary>
     private async Task ReloadAsync()
-    {
-        var version = _writeVersion;
-        try
-        {
-            var response = Responses.EnsureSuccess(
-                await _host.CallAsync(Requests.Settings(), CancellationToken.None)
-                    );
-            if (version == _writeVersion && response.KindCase == Response.KindOneofCase.Settings)
-            {
-                await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(
-                    () => Apply(response.Settings));
-            }
-        }
-        catch (Exception error)
-        {
-            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => SetError(error));
-        }
-    }
-
-    /// <summary>Re-reads the stored settings after an operation changed them.</summary>
-    private async Task RefreshSettingsAsync()
     {
         try
         {
@@ -606,9 +423,8 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
             };
             var response = Responses.EnsureSuccess(
                 await _host.CallAsync(
-                        Requests.NetworkTest(proxy, ProxyPassword),
-                        CancellationToken.None)
-                    );
+                    Requests.NetworkTest(proxy, ProxyPassword),
+                    CancellationToken.None));
             if (response.KindCase == Response.KindOneofCase.NetworkTest)
             {
                 var test = response.NetworkTest;
@@ -649,8 +465,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         try
         {
             ApplyCookies(Responses.EnsureSuccess(
-                await _host.CallAsync(Requests.Cookies(), CancellationToken.None)
-                    ));
+                await _host.CallAsync(Requests.Cookies(), CancellationToken.None)));
         }
         catch (Exception error)
         {
@@ -666,12 +481,11 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         {
             var response = Responses.EnsureSuccess(
                 await _host.CallAsync(
-                        Requests.CollectCookies(CookieBrowser, CookieProfile.Trim()),
-                        CancellationToken.None)
-                    );
+                    Requests.CollectCookies(CookieBrowser, CookieProfile.Trim()),
+                    CancellationToken.None));
             ApplyCookies(response);
             SetCookiesEnabled(true);
-            await RefreshSettingsAsync();
+            await ReloadAsync();
         }
         catch (Exception error)
         {
@@ -691,13 +505,12 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         {
             var response = Responses.EnsureSuccess(
                 await _host.CallAsync(
-                        Requests.ImportCookies(NewCookiePath.Trim()),
-                        CancellationToken.None)
-                    );
+                    Requests.ImportCookies(NewCookiePath.Trim()),
+                    CancellationToken.None));
             ApplyCookies(response);
             SetCookiesEnabled(true);
             NewCookiePath = string.Empty;
-            await RefreshSettingsAsync();
+            await ReloadAsync();
         }
         catch (Exception error)
         {
@@ -708,7 +521,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private async Task UseCookieAsync(CookieJarRow? jar)
     {
-        if (jar is null)
+        if (jar is null || !jar.Usable)
         {
             return;
         }
@@ -732,9 +545,8 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         try
         {
             ApplyCookies(Responses.EnsureSuccess(
-                await _host.CallAsync(Requests.DeleteCookieJar(jar.Id), CancellationToken.None)
-                    ));
-            await RefreshSettingsAsync();
+                await _host.CallAsync(Requests.DeleteCookieJar(jar.Id), CancellationToken.None)));
+            await ReloadAsync();
         }
         catch (Exception error)
         {
@@ -799,56 +611,6 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
                 : string.Empty;
     }
 
-    [RelayCommand]
-    public async Task LoadOutputRootAsync()
-    {
-        try
-        {
-            ApplyOutputRootResponse(Responses.EnsureSuccess(
-                await _host.CallAsync(Requests.OutputRoot(), CancellationToken.None)
-                    ));
-        }
-        catch (Exception error)
-        {
-            SetError(error);
-        }
-    }
-
-    /// <summary>Applies the output root carried by a snapshot.</summary>
-    public void ApplyOutputRoot(OutputRootDto? root)
-    {
-        OutputRootPath = root?.Path ?? string.Empty;
-    }
-
-    /// <summary>Selects the only output folder through the folder picker.</summary>
-    [RelayCommand]
-    private async Task ChangeOutputRootAsync(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            return;
-        }
-        Error = string.Empty;
-        try
-        {
-            ApplyOutputRootResponse(Responses.EnsureSuccess(
-                await _host.CallAsync(Requests.SetOutputRoot(path), CancellationToken.None)
-                    ));
-        }
-        catch (Exception error)
-        {
-            SetError(error);
-        }
-    }
-
-    private void ApplyOutputRootResponse(Response response)
-    {
-        if (response.KindCase == Response.KindOneofCase.OutputRoot)
-        {
-            OutputRootPath = response.OutputRoot.Path;
-        }
-    }
-
     /// <summary>
     /// Opens the log folder from the desktop process.
     ///
@@ -899,8 +661,7 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         try
         {
             var response = Responses.EnsureSuccess(
-                await _host.CallAsync(Requests.RunUpdates(), CancellationToken.None)
-                    );
+                await _host.CallAsync(Requests.RunUpdates(), CancellationToken.None));
             if (response.KindCase == Response.KindOneofCase.UpdateStatus)
             {
                 ApplyUpdate(response.UpdateStatus);
@@ -1015,7 +776,6 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
 
     public void Dispose()
     {
-        _disposed = true;
-        _persist.Dispose();
+        _writer.Dispose();
     }
 }

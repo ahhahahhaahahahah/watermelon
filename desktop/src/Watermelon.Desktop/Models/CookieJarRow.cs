@@ -21,6 +21,9 @@ public sealed partial class CookieJarRow : ObservableObject
     [ObservableProperty]
     private bool _isActive;
 
+    [ObservableProperty]
+    private bool _usable;
+
     public CookieJarRow(CookieJarDto dto)
     {
         Id = dto.Id;
@@ -36,6 +39,7 @@ public sealed partial class CookieJarRow : ObservableObject
         Source = dto.Source;
         CookieCount = dto.CookieCount;
         IsActive = dto.Active;
+        Usable = dto.Usable;
         OnPropertyChanged(nameof(CookieLabel));
     }
 

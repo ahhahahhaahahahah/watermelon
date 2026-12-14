@@ -11,14 +11,25 @@ use watermelon_ipc::CoreEventBus;
 use watermelon_ports::{CoreEvent, CoreWarning, EventBus, ProbeEvent};
 
 use crate::mapping;
+use crate::preview::PreviewCache;
+
 pub struct DomainEventBus {
     bus: Arc<CoreEventBus>,
     progress: Arc<crate::progress::ProgressCache>,
+    previews: Arc<PreviewCache>,
 }
 
 impl DomainEventBus {
-    pub fn new(bus: Arc<CoreEventBus>, progress: Arc<crate::progress::ProgressCache>) -> Self {
-        Self { bus, progress }
+    pub fn new(
+        bus: Arc<CoreEventBus>,
+        progress: Arc<crate::progress::ProgressCache>,
+        previews: Arc<PreviewCache>,
+    ) -> Self {
+        Self {
+            bus,
+            progress,
+            previews,
+        }
     }
 
     pub fn ipc_bus(&self) -> &Arc<CoreEventBus> {
@@ -48,7 +59,12 @@ impl EventBus for DomainEventBus {
                 seq: 0,
                 kind: Some(event::Kind::TaskChanged(
                     watermelon_ipc::proto::TaskChangedEvent {
-                        task: Some(mapping::task_to_dto(&task, 0)),
+                        task: Some(mapping::task_to_dto(
+                            &task,
+                            0,
+                            &self.previews.state(task.id),
+                            None,
+                        )),
                     },
                 )),
             }),
@@ -127,6 +143,14 @@ impl EventBus for DomainEventBus {
                 kind: Some(event::Kind::JobRemoved(
                     watermelon_ipc::proto::JobRemovedEvent {
                         job_id: job_id.to_string(),
+                    },
+                )),
+            }),
+            CoreEvent::TaskRemoved(task_id) => Some(Event {
+                seq: 0,
+                kind: Some(event::Kind::TaskRemoved(
+                    watermelon_ipc::proto::TaskRemovedEvent {
+                        task_id: task_id.to_string(),
                     },
                 )),
             }),

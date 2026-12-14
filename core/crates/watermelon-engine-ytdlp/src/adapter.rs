@@ -345,10 +345,6 @@ impl Engine for YtDlpEngine {
                     }
                     tail.push_back(line.clone());
                 }
-                sink.emit(EngineEvent::Warning {
-                    code: "engine.log".to_string(),
-                    message: line,
-                });
             }
         });
 

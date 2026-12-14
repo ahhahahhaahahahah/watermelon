@@ -59,6 +59,10 @@ message Request {
     TaskIdRequest tasks_retry = 15;
     TaskIdRequest tasks_cancel = 16;
     TaskIdRequest tasks_get = 17;
+    TaskIdRequest tasks_pause = 55;
+    TaskIdRequest tasks_resume = 56;
+    TaskIdRequest tasks_remove = 57;
+    TaskRecentRequest tasks_recent = 58;
     LibrarySearchRequest library_search = 18;
     LibraryRecentRequest library_recent = 19;
     LibraryIdRequest library_get = 20;
@@ -146,6 +150,11 @@ message TaskListRequest {
   uint32 limit = 3;
 }
 
+/// Newest tasks across every job, used by the downloads section.
+message TaskRecentRequest {
+  uint32 limit = 1;
+}
+
 message TaskIdRequest {
   string task_id = 1;
 }
@@ -183,6 +192,10 @@ message SettingsPatch {
   CookieSelectionPatch cookies = 13;
   /// Browser impersonation target. An empty value clears it.
   optional string impersonate = 14;
+  /// Extracts the audio track instead of downloading the video stream.
+  optional bool quick_download_audio_only = 15;
+  /// Container used when the audio track is extracted.
+  optional string quick_download_audio_format = 16;
 }
 
 /// Proxy fields a settings patch can change.
@@ -443,6 +456,15 @@ message TaskDto {
   string updated_at = 11;
   ErrorDto error = 12;
   uint64 size_bytes = 13;
+  /// Absolute path of the preview image the core downloaded for this task.
+  string thumbnail_path = 14;
+  /// True once the preview attempt finished, whether it produced an image or
+  /// reported that the source has none. A card appears only after this point.
+  bool preview_ready = 15;
+  /// Library record that owns the finished file.
+  string library_entry_id = 16;
+  /// Absolute path of the finished file, used by open, reveal and drag.
+  string primary_path = 17;
 }
 
 message TaskListDto {
@@ -533,6 +555,8 @@ message SettingsDto {
   uint32 quick_download_height = 18;
   bool quick_download_height_cap = 19;
   bool quick_download_remove_ads = 20;
+  bool quick_download_audio_only = 21;
+  string quick_download_audio_format = 22;
 }
 
 message NetworkProxyDto {
@@ -589,6 +613,8 @@ message CookieJarDto {
   string expires_at = 6;
   bool has_expires_at = 7;
   bool active = 8;
+  /// False when the encrypted contents are gone; such a jar cannot be used.
+  bool usable = 9;
 }
 
 message CookieJarListDto {
@@ -663,6 +689,7 @@ message Event {
     SettingsChangedEvent settings_changed = 12;
     UpdateChangedEvent update_changed = 13;
     JobRemovedEvent job_removed = 14;
+    TaskRemovedEvent task_removed = 15;
   }
 }
 
@@ -676,6 +703,10 @@ message UpdateChangedEvent {
 
 message JobRemovedEvent {
   string job_id = 1;
+}
+
+message TaskRemovedEvent {
+  string task_id = 1;
 }
 
 message ToolchainInstallProgressEvent {

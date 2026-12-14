@@ -1,6 +1,8 @@
-using System.ComponentModel;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Platform.Storage;
+using Watermelon.Desktop.Localization;
 using Watermelon.Desktop.ViewModels;
 
 namespace Watermelon.Desktop.Views;
@@ -14,8 +16,8 @@ namespace Watermelon.Desktop.Views;
 /// view model only reports whether the composer is alone; pixels and the
 /// transition stay in the presentation layer.
 ///
-/// The view also owns the Enter key: the view model decides which action the
-/// key means, because that decision depends on whether the options card is open.
+/// The view also owns the Enter key and the output folder picker: the key means
+/// the download, and the folder is a path the user selects in the system dialog.
 /// </summary>
 public partial class AddView : UserControl
 {
@@ -70,7 +72,7 @@ public partial class AddView : UserControl
     }
 
     /// <summary>
-    /// Sends Enter to the action the composer currently offers.
+    /// Sends Enter to the download.
     ///
     /// The event is always marked handled, so a focused button cannot also
     /// receive the key and start a second request.
@@ -86,5 +88,30 @@ public partial class AddView : UserControl
             viewModel.SubmitCommand.Execute(null);
         }
         e.Handled = true;
+    }
+
+    /// <summary>
+    /// Selects the only output folder chosen by the user.
+    ///
+    /// The picker is the only way to change it: the card never accepts a typed
+    /// path, so the folder always points at a directory the user selected.
+    /// </summary>
+    private async void OnBrowseOutputRoot(object? sender, RoutedEventArgs e)
+    {
+        var top = TopLevel.GetTopLevel(this);
+        if (top is null || DataContext is not AddViewModel viewModel)
+        {
+            return;
+        }
+        var folders = await top.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = Localizer.Instance["parameters.output_folder"],
+            AllowMultiple = false,
+        });
+        if (folders.Count > 0)
+        {
+            await viewModel.Parameters.ChangeOutputRootCommand.ExecuteAsync(
+                folders[0].Path.LocalPath);
+        }
     }
 }

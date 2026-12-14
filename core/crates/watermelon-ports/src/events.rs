@@ -4,8 +4,8 @@
 //! fresh snapshot instead of an unbounded history.
 
 use watermelon_domain::{
-    AppSettings, Job, JobId, JobProgress, LibraryEntry, MediaItem, ProbeId, Task, TaskProgress,
-    ToolchainRecord, UpdateStatus,
+    AppSettings, Job, JobId, JobProgress, LibraryEntry, MediaItem, ProbeId, Task, TaskId,
+    TaskProgress, ToolchainRecord, UpdateStatus,
 };
 
 #[derive(Debug, Clone)]
@@ -59,6 +59,8 @@ pub enum CoreEvent {
     /// A job was removed by the user. Clients drop the row instead of waiting
     /// for a snapshot.
     JobRemoved(JobId),
+    /// One task was removed by the user.
+    TaskRemoved(TaskId),
     Warning(CoreWarning),
     /// The core is stopping. `for_update` tells a client that an installer is
     /// about to replace application files, so the client must exit instead of

@@ -51,10 +51,14 @@ watermelon-cli search "query" --limit 10
 watermelon-cli catalog
 watermelon-cli jobs
 watermelon-cli tasks --job <job-id>
+watermelon-cli task-pause --task <task-id>
+watermelon-cli task-resume --task <task-id>
+watermelon-cli task-remove --task <task-id>
 watermelon-cli remove --job <job-id>
 watermelon-cli settings
 watermelon-cli settings-set --theme dark --language russian
 watermelon-cli settings-set --quick-cap true --quick-height 1080 --quick-no-ads true
+watermelon-cli settings-set --quick-audio true --quick-audio-format flac
 watermelon-cli update-check
 watermelon-cli update
 watermelon-cli diagnostics
@@ -91,23 +95,31 @@ The add page has one composer. The brand sits above the input instead of a page
 heading, and the window has no header band: a floating gear in the top left
 corner of the add page opens settings, and it disappears inside them because
 that page carries its own back arrow. The brand mark is the watermelon emoji and
-turns while a download is transferring. Pasting a link and pressing **Download
-now** sends one request: the core probes the URL and creates a job with the best
-available quality. **Set options** starts an explicit inspection and reveals the quality
-card; the items card appears only when the source resolves to more than one
-item, such as a playlist. The composer stays centered while the page is empty
-and glides back to the middle when the last card or download disappears.
+turns while a download is transferring.
 
-Enter in the link field runs the action the page currently offers: the explicit
-download while the options card is open, the quick download otherwise. The queued
-confirmation disappears five seconds after it appears.
+Pasting a link and pressing **Download** sends one request: the core probes the
+URL, creates a job and starts the preview attempts itself. **Parameters** opens
+the download defaults without a link: the height cap, the audio mode and format,
+sponsor removal and the output folder. Every choice is stored as soon as it
+changes, so the download button carries no options of its own. The folder is one
+button that opens the system picker, with the current path underneath.
 
 Downloads are rendered inside the add page, below the composer, under a single
 heading with a collapse control so a long history never pushes the composer out
-of view. There is no separate queue tab and no row selection: every row carries
-its own pause, resume and remove actions, and the scheduler pushes an aggregate
-with speed and remaining time. A finished row shows only its title, its state
-and a remove action that drops the row while the downloaded file stays.
+of view. There is no separate queue tab and no row selection: **one card is one
+item**, so a playlist shows every entry and each card owns its pause, resume,
+folder and remove actions. A card appears only after its preview attempt
+finished; the image sits above the title and a source without a usable thumbnail
+shows a placeholder instead of hiding the card.
+
+Clicking the preview or the title opens the finished file. The folder button next
+to the remove action reveals it in Explorer. Dragging the preview or the title
+hands the finished file to Explorer or another application. Open, reveal and drag
+are available only when the item is fully downloaded and recorded in the library.
+
+The composer stays centered while the page is empty and glides back to the middle
+when the last card or download disappears. Enter in the link field starts the
+download. The queued confirmation disappears five seconds after it appears.
 
 The back mouse button closes settings and does nothing anywhere else.
 
@@ -129,27 +141,25 @@ never interrupted by closing a window.
 
 Settings apply immediately. Every control sends a patch with only the fields
 the user changed, so two clients cannot overwrite each other's unrelated
-values. Theme, language, proxy, cookies and quick download defaults are separate
-blocks: changing the theme never rewrites the cookie selection.
+values. Theme, language, proxy and cookies are separate blocks: changing the
+theme never rewrites the cookie selection.
 
-- **Output folder** is a single folder chosen with the system picker. Every new
-  job writes there, directly in the folder: the file name is the title and the
-  source identifier, without a folder per channel or artist. Earlier folders
-  stay recorded so artifacts of previous downloads remain addressable.
 - **Proxy** and **Cookies** are switches. While a switch is off, only its header
   and the switch are visible. Turning it off keeps the endpoint, the bypass
   list, the stored password and the selected cookie jar, so turning it on again
   restores the previous configuration.
-- **Other** groups the secondary configuration in one order: **Download now**
-  defaults first, then **Start with Windows**, then **Logs** and **Updates**.
-  Logs open the folder that contains the JSONL log files in front of the
-  application. The update block shows the installed version and only reports a
-  toolchain that is missing, outdated or broken. **Check for updates** checks
+- **Other** holds **Start with Windows**, the log folder and the release channel
+  as two buttons. The update block shows the installed version and only reports
+  a toolchain that is missing, outdated or broken. **Check for updates** checks
   the application release channel and the toolchain channels in one pass; a
   found update is installed immediately.
-- **Download now** holds the defaults a quick download uses: a height cap
-  instead of the best available stream, and SponsorBlock removal of paid
-  promotion.
+
+Download defaults live in the parameters card on the add page, not in settings:
+the height cap, the audio mode and format, sponsor removal and the output folder.
+The folder is a single choice made with the system picker. Every new job writes
+there, directly in the folder: the file name is the title and the source
+identifier, without a folder per channel or artist. Earlier folders stay
+recorded so artifacts of previous downloads remain addressable.
 
 ## Network
 
@@ -171,16 +181,27 @@ single download.
   profile by yt-dlp's own extractor, parsed by the core, encrypted with DPAPI and
   stored outside the database. Only metadata (source, domains, count, expiry) is
   kept in SQLite.
+- One browser profile has one jar: collecting it again updates that jar in place
+  instead of adding a second row with the same source. At start the core also
+  removes rows whose encrypted contents are gone and folds duplicate browser
+  jars, so the list is a choice between sources, not between copies of one
+  source. A row without contents is reported as unusable and cannot be selected.
 - A jar is materialized into a temporary file in the data directory for the
   duration of an engine call. The file is removed when the call ends, and
   leftovers from an interrupted process are cleaned at startup.
+- When a site rejects the stored session, the core re-reads the same browser
+  profile, updates the same jar and repeats the probe or the transfer once with
+  a fresh cookie file. A second rejection is a real authentication failure and
+  reaches the user. An imported jar has no source to re-read, so it is never
+  refreshed automatically.
 - A Netscape `cookies.txt` file can be imported. It is the recovery path when a
   browser protects its cookie database with app-bound encryption.
-- Removing the selected jar selects the newest remaining one. Removing the last
-  jar keeps the switch on and downloads run without cookies; the list says that
-  no jar is selected. A selected jar that vanished is replaced by the newest
-  stored jar on the next start, and a start also repairs a stored height outside
-  the accepted range, so the page never shows a setting the core cannot apply.
+- Removing the selected jar selects the newest remaining usable one. Removing
+  the last jar keeps the switch on and downloads run without cookies; the list
+  says that no jar is selected. A selected jar that vanished is replaced by the
+  newest usable jar on the next start, and a start also repairs a stored height
+  outside the accepted range, so the page never shows a setting the core cannot
+  apply.
 - `impersonate` selects a TLS fingerprint for sites that reject the default
   client.
 
@@ -197,18 +218,14 @@ its playlist and index.
 
 ## Quality
 
-A probe reports the video heights that actually exist for an item, highest
-first. The explicit configuration path offers only those heights, and for a
-mixed selection only the heights every selected item has. **Best** and **audio**
-remain abstract choices; the list is translated, so the Russian interface reads
-**Лучшее**. **Audio only** and **No ads** are chips in the options card: audio
-replaces the height selector with the audio format selector, and no ads removes
-paid promotion segments with SponsorBlock for the job being configured. The
-format list comes from the core, so a new format or a second engine needs no
-client change. A flat playlist entry carries no format metadata, so those items
-download the best available quality per item. The quick download path uses the
-defaults stored in settings, which can cap the height (falling back to the best
-stream the item offers) and remove paid promotion.
+The parameters card stores the defaults every download uses. **Best** takes the
+best available stream; a height caps it and falls back to the best stream the
+item offers when nothing lower exists; **Audio only** extracts the track in the
+chosen container. **No ads** removes paid promotion segments with SponsorBlock.
+The height and format lists come from the core, so a new format or a second
+engine needs no client change. The parameters card is the only place these
+choices live: the download button sends one request and the core applies the
+stored set.
 
 ## Behavior
 
@@ -219,12 +236,16 @@ stream the item offers) and remove paid promotion.
 - Pause keeps partial files so a task can resume; cancel removes staging. A
   pause requested while the engine is postprocessing is deferred until that pass
   ends, because a half-written intermediate file cannot be probed.
-- Removing an active job cancels its runner, deletes the stored job and discards
-  its staging; the request answers after the process tree is gone. Removing a
-  finished job deletes only the row: the file and its library record stay.
-  Every connected client drops the row on the removal event.
-- A failed job reports the reason of its first failed task, so a missing tool,
-  a full disk or a rejected cookie jar is visible instead of a generic failure.
+- A card is one task. Pausing, resuming or removing a card affects only that
+  item: the rest of the playlist keeps working. Removing an active card cancels
+  its runner, discards its staging and its preview, and drops any record the
+  runner produced while the cancellation was in flight. Removing a finished card
+  deletes only the card: the file and its library record stay.
+- The job follows its tasks: it is paused while an item is paused, interrupted
+  while an item is interrupted, and settles into a result only when no item is
+  left to run. Removing the last card removes the job.
+- A failed item reports the reason it failed, so a missing tool, a full disk or a
+  rejected cookie jar is visible instead of a generic failure.
 - A task is complete only after its files are moved and recorded in the library.
 - The library is a core record used for duplicate detection and is available
   through `watermelon-cli library`; the desktop application does not render it.

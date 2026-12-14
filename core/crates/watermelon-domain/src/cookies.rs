@@ -18,7 +18,7 @@ const MAX_DOMAIN_LEN: usize = 255;
 const MAX_PATH_LEN: usize = 1024;
 const MAX_NAME_LEN: usize = 256;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CookieBrowser {
     Chrome,
@@ -89,6 +89,25 @@ impl CookieJarSource {
                 _ => browser.as_str().to_string(),
             },
             Self::Import => "import".to_string(),
+        }
+    }
+
+    /// Browser and profile a repeated collection would read.
+    ///
+    /// A browser source can be refreshed in place: collecting the same profile
+    /// again produces a newer view of the same session, so it updates the
+    /// existing jar instead of adding a second one. An imported file has no
+    /// source to read again and returns `None`.
+    pub fn browser_target(&self) -> Option<(CookieBrowser, Option<String>)> {
+        match self {
+            Self::Browser { browser, profile } => Some((
+                *browser,
+                profile
+                    .as_ref()
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty()),
+            )),
+            Self::Import => None,
         }
     }
 }

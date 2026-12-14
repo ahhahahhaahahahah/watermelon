@@ -68,6 +68,7 @@ pub trait TaskStore: Send + Sync {
         limit: u32,
     ) -> Result<Vec<Task>, StoreError>;
     async fn recent_tasks(&self, limit: u32) -> Result<Vec<Task>, StoreError>;
+    async fn delete_task(&self, id: TaskId) -> Result<(), StoreError>;
     /// Returns every pending task in creation order. The scheduler starts all
     /// of them; the number of concurrent downloads is not capped by a setting.
     async fn pending_tasks(&self) -> Result<Vec<Task>, StoreError>;
@@ -91,6 +92,7 @@ pub trait LibraryStore: Send + Sync {
         limit: u32,
     ) -> Result<Vec<LibraryEntry>, StoreError>;
     async fn recent(&self, limit: u32) -> Result<Vec<LibraryEntry>, StoreError>;
+    async fn entries_for_tasks(&self, tasks: &[TaskId]) -> Result<Vec<LibraryEntry>, StoreError>;
     async fn get(&self, id: LibraryEntryId) -> Result<Option<LibraryEntry>, StoreError>;
     async fn delete(&self, id: LibraryEntryId) -> Result<(), StoreError>;
     async fn history(&self, source_key: &str) -> Result<Option<LibraryEntryId>, StoreError>;

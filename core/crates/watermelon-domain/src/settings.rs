@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::DomainError;
 use crate::ids::OutputRootId;
 use crate::network::NetworkSettings;
-use crate::options::Quality;
+use crate::options::{AudioFormat, Quality};
 
 /// Repository slug that owns the release channel.
 ///
@@ -95,9 +95,10 @@ impl Language {
 
 /// Defaults a quick download uses when the user provides only a link.
 ///
-/// The settings page owns these values, and the core applies them when it
+/// The parameters card owns these values, and the core applies them when it
 /// probes and creates the job itself, so a headless client gets the same result
-/// as the desktop composer.
+/// as the desktop composer. A quick download never carries options on the wire:
+/// the stored set is the only description of what the user asked for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct QuickDownloadSettings {
@@ -107,6 +108,10 @@ pub struct QuickDownloadSettings {
     pub height: u32,
     /// Remove sponsor segments with SponsorBlock.
     pub remove_ads: bool,
+    /// Extract the audio track instead of downloading the video stream.
+    pub audio_only: bool,
+    /// Container used when the audio track is extracted.
+    pub audio_format: AudioFormat,
 }
 
 impl Default for QuickDownloadSettings {
@@ -115,6 +120,8 @@ impl Default for QuickDownloadSettings {
             height_cap: false,
             height: 1080,
             remove_ads: false,
+            audio_only: false,
+            audio_format: AudioFormat::default(),
         }
     }
 }

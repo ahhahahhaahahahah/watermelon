@@ -64,6 +64,12 @@ public static class Requests
         TasksList = new TaskListRequest { JobId = jobId, Offset = offset, Limit = limit },
     };
 
+    /// <summary>Newest tasks across every job, one card per task.</summary>
+    public static Request RecentTasks(uint limit) => new()
+    {
+        TasksRecent = new TaskRecentRequest { Limit = limit },
+    };
+
     public static Request PauseJob(string jobId) => new() { JobsPause = new JobIdRequest { JobId = jobId } };
 
     public static Request ResumeJob(string jobId) => new() { JobsResume = new JobIdRequest { JobId = jobId } };
@@ -73,6 +79,21 @@ public static class Requests
     public static Request RemoveJob(string jobId) => new() { JobsRemove = new JobIdRequest { JobId = jobId } };
 
     public static Request RetryFailed(string jobId) => new() { JobsRetryFailed = new JobIdRequest { JobId = jobId } };
+
+    public static Request PauseTask(string taskId) => new()
+    {
+        TasksPause = new TaskIdRequest { TaskId = taskId },
+    };
+
+    public static Request ResumeTask(string taskId) => new()
+    {
+        TasksResume = new TaskIdRequest { TaskId = taskId },
+    };
+
+    public static Request RemoveTask(string taskId) => new()
+    {
+        TasksRemove = new TaskIdRequest { TaskId = taskId },
+    };
 
     public static Request Settings() => new() { SettingsGet = new SettingsGetRequest() };
 
@@ -105,6 +126,21 @@ public static class Requests
     public static Request DeleteCookieJar(string jarId) => new()
     {
         CookiesDelete = new CookieJarIdRequest { JarId = jarId },
+    };
+
+    public static Request OpenLibraryEntry(string entryId) => new()
+    {
+        LibraryOpen = new LibraryIdRequest { EntryId = entryId },
+    };
+
+    public static Request RevealLibraryEntry(string entryId) => new()
+    {
+        LibraryReveal = new LibraryIdRequest { EntryId = entryId },
+    };
+
+    public static Request GetLibraryEntry(string entryId) => new()
+    {
+        LibraryGet = new LibraryIdRequest { EntryId = entryId },
     };
 
     public static Request NetworkTest(NetworkProxyDto proxy, string password) => new()

@@ -56,28 +56,4 @@ public partial class SettingsView : UserControl
             viewModel.NewCookiePath = files[0].Path.LocalPath;
         }
     }
-
-    /// <summary>
-    /// Selects the only output folder chosen by the user.
-    ///
-    /// The folder picker is the only way to change it: the page never accepts a
-    /// typed path, so the folder always points at a directory the user selected.
-    /// </summary>
-    private async void OnBrowseOutputRoot(object? sender, RoutedEventArgs e)
-    {
-        var top = TopLevel.GetTopLevel(this);
-        if (top is null)
-        {
-            return;
-        }
-        var folders = await top.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
-        {
-            Title = Localizer.Instance["settings.output_root"],
-            AllowMultiple = false,
-        });
-        if (folders.Count > 0 && DataContext is SettingsViewModel viewModel)
-        {
-            await viewModel.ChangeOutputRootCommand.ExecuteAsync(folders[0].Path.LocalPath);
-        }
-    }
 }

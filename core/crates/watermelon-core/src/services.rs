@@ -11,6 +11,7 @@ use watermelon_ports::{CoreEvent, CoreWarning, LogEntry, LogLevel};
 use watermelon_toolchain::{normalize_package, InstallProgress, ProgressSink, ToolchainManifest};
 
 use crate::context::{CoreContext, ToolchainState};
+use crate::preview::PreviewState;
 
 /// Format of the installer readiness marker.
 ///
@@ -105,31 +106,23 @@ pub async fn ensure_defaults(context: &CoreContext) -> Result<(), String> {
 /// A cookie jar can be deleted by another client, and a height can be stored by
 /// a build that accepted another range. A stale reference must not survive a
 /// start: a quick download would then either run without the cookies the switch
-/// promises or fail validation before it reaches the queue. The selection falls
-/// back to the newest stored jar, which is the same choice the network service
-/// makes for a patch; the height falls back to the default preset.
+/// promises or fail validation before it reaches the queue. The network service
+/// also removes rows whose encrypted contents are gone and folds duplicate
+/// browser jars, because a list of identical sources is not a choice.
 async fn repair_settings(
     context: &CoreContext,
     settings: &mut AppSettings,
 ) -> Result<bool, String> {
     let mut repaired = false;
-    if settings.network.cookies.mode == CookieMode::Jar {
-        let jars = context.network.list().await?;
-        if let Some(selected) = settings.network.cookies.jar_id {
-            if !jars.iter().any(|jar| jar.id == selected) {
-                let replacement = jars.first().map(|jar| jar.id);
-                context.logger.log(
-                    LogEntry::new(LogLevel::Warn, "settings", "selected cookie jar is missing")
-                        .field("jar_id", selected.to_string())
-                        .field(
-                            "replacement",
-                            replacement.map(|id| id.to_string()).unwrap_or_default(),
-                        ),
-                );
-                settings.network.cookies.jar_id = replacement;
-                repaired = true;
-            }
-        }
+    let repair = context.network.prune().await?;
+    if repair.changed {
+        repaired = true;
+    }
+    if settings.network.cookies.mode == CookieMode::Jar
+        && settings.network.cookies.jar_id != repair.selected
+    {
+        settings.network.cookies.jar_id = repair.selected;
+        repaired = true;
     }
     if !(1..=Quality::MAX_HEIGHT).contains(&settings.quick_download.height) {
         let default_height = QuickDownloadSettings::default().height;
@@ -159,6 +152,46 @@ const GROUPED_NAMING: [&str; 3] = [
     "{artist|default:Unknown Artist}/{title} [{id}]",
     "{uploader|default:Unknown}/{title}/{index:03} - {id}",
 ];
+
+/// Starts preview attempts for stored tasks and removes orphaned preview files.
+///
+/// A preview is interface state, so it can always be produced again from the
+/// saved manifest. Running this at start makes the downloads section complete
+/// before the window appears, and dropping directories of removed tasks keeps
+/// the data directory from growing forever.
+pub async fn ensure_previews(context: &CoreContext) -> Result<(), String> {
+    let tasks = context
+        .tasks
+        .recent_tasks(10_000)
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut known = std::collections::HashSet::new();
+    let mut groups: std::collections::HashMap<
+        watermelon_domain::JobId,
+        Vec<&watermelon_domain::Task>,
+    > = std::collections::HashMap::new();
+    for task in &tasks {
+        known.insert(task.id);
+        if context.previews.cache().state(task.id) == PreviewState::Pending {
+            groups.entry(task.job_id).or_default().push(task);
+        }
+    }
+    for (job_id, group) in groups {
+        let Ok(Some(manifest)) = context.store.load_manifest(job_id).await else {
+            continue;
+        };
+        for task in group {
+            let thumbnail = manifest
+                .items
+                .iter()
+                .find(|item| item.index == task.index)
+                .and_then(|item| item.thumbnail_url.clone());
+            context.previews.ensure(task.clone(), thumbnail);
+        }
+    }
+    context.previews.cache().retain(&known);
+    Ok(())
+}
 
 /// Moves a stored profile that still carries the grouped preset to the flat one.
 async fn repair_naming(context: &CoreContext, profiles: &[Profile]) -> Result<(), String> {

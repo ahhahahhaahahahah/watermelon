@@ -330,10 +330,17 @@ impl JobStore for SqliteStore {
     }
 
     async fn count_tasks(&self, job: JobId, states: &[TaskState]) -> Result<u64, StoreError> {
-        if states.is_empty() {
-            return Ok(0);
-        }
         let connection = self.db.lock()?;
+        if states.is_empty() {
+            let count: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM tasks WHERE job_id = ?1",
+                    params![job.to_string()],
+                    |row| row.get(0),
+                )
+                .map_err(db_error)?;
+            return Ok(count as u64);
+        }
         let placeholders = state_placeholders(states.len(), 2);
         let sql =
             format!("SELECT COUNT(*) FROM tasks WHERE job_id = ?1 AND state IN ({placeholders})");
@@ -435,12 +442,32 @@ impl TaskStore for SqliteStore {
 
     async fn recent_tasks(&self, limit: u32) -> Result<Vec<Task>, StoreError> {
         let connection = self.db.lock()?;
-        let sql = format!("SELECT {TASK_COLUMNS} FROM tasks ORDER BY created_at DESC LIMIT ?1");
+        // Tasks of one job are materialized together, so they share a creation
+        // timestamp. The job id and the item index make the order stable: the
+        // newest job first, its items in playlist order.
+        let sql = format!(
+            "SELECT {TASK_COLUMNS} FROM tasks ORDER BY created_at DESC, job_id DESC, idx ASC LIMIT ?1"
+        );
         let mut statement = connection.prepare(&sql).map_err(db_error)?;
         let rows = statement
             .query_map(params![limit as i64], task_from_row)
             .map_err(db_error)?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)
+    }
+
+    async fn delete_task(&self, id: TaskId) -> Result<(), StoreError> {
+        let mut connection = self.db.lock()?;
+        let transaction = connection.transaction().map_err(db_error)?;
+        transaction
+            .execute(
+                "DELETE FROM finalize_plans WHERE task_id = ?1",
+                params![id.to_string()],
+            )
+            .map_err(db_error)?;
+        transaction
+            .execute("DELETE FROM tasks WHERE id = ?1", params![id.to_string()])
+            .map_err(db_error)?;
+        transaction.commit().map_err(db_error)
     }
 
     async fn pending_tasks(&self) -> Result<Vec<Task>, StoreError> {
@@ -691,6 +718,34 @@ impl LibraryStore for SqliteStore {
             .map_err(db_error)?;
         let ids = statement
             .query_map(params![limit as i64], |row| row.get::<_, String>(0))
+            .map_err(db_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_error)?;
+        let mut entries = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(entry) = load_entry(&connection, &id)? {
+                entries.push(entry);
+            }
+        }
+        Ok(entries)
+    }
+
+    async fn entries_for_tasks(&self, tasks: &[TaskId]) -> Result<Vec<LibraryEntry>, StoreError> {
+        if tasks.is_empty() {
+            return Ok(Vec::new());
+        }
+        let connection = self.db.lock()?;
+        let placeholders = (0..tasks.len())
+            .map(|index| format!("?{}", index + 1))
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "SELECT id FROM library_entries WHERE task_id IN ({placeholders}) ORDER BY created_at DESC"
+        );
+        let values: Vec<String> = tasks.iter().map(|task| task.to_string()).collect();
+        let mut statement = connection.prepare(&sql).map_err(db_error)?;
+        let ids = statement
+            .query_map(params_from_iter(values), |row| row.get::<_, String>(0))
             .map_err(db_error)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(db_error)?;

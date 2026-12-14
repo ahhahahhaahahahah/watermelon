@@ -14,11 +14,16 @@ use std::sync::Arc;
 use chrono::{DateTime, Duration, Utc};
 use tokio::sync::{oneshot, Mutex};
 use tokio_util::sync::CancellationToken;
-use watermelon_domain::{DownloadOptions, EngineId, JobManifest, JobSource, ProbeId};
-use watermelon_engine_api::{EngineEvent, EventSink, ProbeRequest, ResolvedCookies, SharedSink};
+use watermelon_domain::{
+    DownloadOptions, EngineErrorKind, EngineId, JobManifest, JobSource, ProbeId,
+};
+use watermelon_engine_api::{
+    Engine, EngineContext, EngineEvent, EventSink, ProbeOutcome, ProbeRequest, ResolvedCookies,
+    SharedSink,
+};
 use watermelon_ports::{CoreEvent, CoreWarning, EventBus, LogEntry, LogLevel, ProbeEvent};
 
-use crate::context::CoreContext;
+use crate::context::{CoreContext, ToolchainState};
 
 const SESSION_TTL_MINUTES: i64 = 60;
 
@@ -128,14 +133,23 @@ impl ProbeService {
             let shared: SharedSink = Arc::new(sink);
 
             let result = match context
-                .engine_context_with_network_for(&engine_id, toolchain.as_ref(), cancel)
+                .engine_context_with_network_for(&engine_id, toolchain.as_ref(), cancel.clone())
                 .await
             {
                 Ok(engine_context) => {
-                    let cookie_session = engine_context.cookies.clone();
-                    match engine.probe(request, engine_context, shared).await {
+                    match probe_with_retry(
+                        context.as_ref(),
+                        engine.as_ref(),
+                        toolchain.as_ref(),
+                        &engine_id,
+                        &request,
+                        &shared,
+                        cancel.clone(),
+                        engine_context,
+                    )
+                    .await
+                    {
                         Ok(outcome) => {
-                            persist_cookies(context.as_ref(), &cookie_session).await;
                             let now = Utc::now();
                             let session = ProbeSession {
                                 id: probe_id,
@@ -157,7 +171,6 @@ impl ProbeService {
                             Ok(session)
                         }
                         Err(error) => {
-                            persist_cookies(context.as_ref(), &cookie_session).await;
                             logger.log(
                                 LogEntry::new(LogLevel::Warn, "probe", "probe failed")
                                     .field("probe_id", probe_id.to_string())
@@ -240,6 +253,75 @@ impl ProbeService {
         let now = Utc::now();
         let mut sessions = self.sessions.lock().await;
         sessions.retain(|_, session| session.expires_at >= now);
+    }
+}
+
+/// Runs a probe and repeats it once after refreshing rejected cookies.
+///
+/// A browser jar can be rejected when the site rotated its session while the
+/// stored copy was in use. The browser profile is the only authority on the
+/// current cookies, so the jar is re-read in place and the engine gets a new
+/// context with the fresh file. The retry is bounded: a second rejection is a
+/// real authentication failure and reaches the user.
+#[allow(clippy::too_many_arguments)]
+async fn probe_with_retry(
+    context: &CoreContext,
+    engine: &dyn Engine,
+    toolchain: Option<&ToolchainState>,
+    engine_id: &EngineId,
+    request: &ProbeRequest,
+    sink: &SharedSink,
+    cancel: CancellationToken,
+    mut engine_context: EngineContext,
+) -> Result<ProbeOutcome, watermelon_engine_api::EngineError> {
+    let mut retried = false;
+    loop {
+        let refresh_context = engine_context.clone();
+        let cookie_session = engine_context.cookies.clone();
+        let result = engine
+            .probe(request.clone(), engine_context, sink.clone())
+            .await;
+        persist_cookies(context, &cookie_session).await;
+
+        let rejected = result
+            .as_ref()
+            .err()
+            .map(|error| {
+                matches!(
+                    error.kind(),
+                    EngineErrorKind::Authentication | EngineErrorKind::Cookies
+                )
+            })
+            .unwrap_or(false);
+        if retried || !rejected {
+            return result;
+        }
+        let Some(jar_id) = cookie_session.as_ref().and_then(|cookies| cookies.jar_id()) else {
+            return result;
+        };
+        match context
+            .network
+            .refresh(engine, &refresh_context, jar_id)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => return result,
+            Err(error) => {
+                context.logger.log(
+                    LogEntry::new(LogLevel::Warn, "network", "cookie jar refresh failed")
+                        .field("error", error),
+                );
+                return result;
+            }
+        }
+        engine_context = match context
+            .engine_context_with_network_for(engine_id, toolchain, cancel.clone())
+            .await
+        {
+            Ok(value) => value,
+            Err(_) => return result,
+        };
+        retried = true;
     }
 }
 

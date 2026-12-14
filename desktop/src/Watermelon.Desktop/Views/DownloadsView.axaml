@@ -14,59 +14,96 @@
                Foreground="{DynamicResource DangerBrush}"
                IsVisible="{Binding Error, Converter={StaticResource NotEmpty}}" />
 
-    <!-- Rows carry their own actions: the section has no selection state, so a
-         command is one click away on the row it belongs to. -->
-    <ScrollViewer MaxHeight="420" HorizontalScrollBarVisibility="Disabled">
-      <ItemsControl ItemsSource="{Binding Jobs}">
+    <!-- A card is one playlist item. It appears only after its preview attempt
+         finished, so a card never changes its height when the image arrives.
+         The preview and the title are the drag source of the finished file. -->
+    <ScrollViewer MaxHeight="560" HorizontalScrollBarVisibility="Disabled">
+      <ItemsControl ItemsSource="{Binding Tasks}">
         <ItemsControl.ItemTemplate>
-          <DataTemplate x:DataType="models:JobRow">
-            <Border Classes="card" Margin="0,4" Padding="14,12">
-              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+          <DataTemplate x:DataType="models:TaskRow">
+            <Border Classes="card" Margin="0,4" Padding="12"
+                    IsVisible="{Binding PreviewReady}">
+              <Grid ColumnDefinitions="160,*" ColumnSpacing="14">
 
-                <StackPanel Grid.Column="0" Spacing="6">
-                  <TextBlock Text="{Binding Title}" FontWeight="SemiBold"
-                             TextTrimming="CharacterEllipsis" />
+                <Border Grid.Column="0" CornerRadius="8" ClipToBounds="True"
+                        Background="{DynamicResource SurfaceAlt}"
+                        PointerPressed="OnPreviewPressed"
+                        PointerMoved="OnPreviewMoved"
+                        PointerReleased="OnPreviewReleased">
+                  <Panel Height="90">
+                    <Image Source="{Binding Preview}" Stretch="UniformToFill"
+                           IsVisible="{Binding HasPreview}" />
+                    <TextBlock Text="{loc:Loc downloads.no_preview}" Classes="caption"
+                               IsVisible="{Binding ShowPlaceholder}"
+                               HorizontalAlignment="Center" VerticalAlignment="Center"
+                               TextAlignment="Center" Margin="8" />
+                  </Panel>
+                </Border>
+
+                <StackPanel Grid.Column="1" Spacing="6">
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <TextBlock Grid.Column="0" Text="{Binding Title}" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                               PointerPressed="OnPreviewPressed"
+                               PointerMoved="OnPreviewMoved"
+                               PointerReleased="OnPreviewReleased" />
+
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2"
+                                VerticalAlignment="Top">
+                      <Border Classes="pill" Margin="0,0,4,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding StateLabel}" Classes="caption" />
+                      </Border>
+
+                      <Button Classes="icon"
+                              Command="{Binding $parent[ItemsControl].((vm:DownloadsViewModel)DataContext).PauseCommand}"
+                              CommandParameter="{Binding}"
+                              IsVisible="{Binding CanPause}"
+                              ToolTip.Tip="{loc:Loc downloads.pause}">
+                        <Path Data="M4,3 L6,3 L6,13 L4,13 Z M9,3 L11,3 L11,13 L9,13 Z"
+                              Fill="{DynamicResource TextSecondary}" />
+                      </Button>
+
+                      <Button Classes="icon"
+                              Command="{Binding $parent[ItemsControl].((vm:DownloadsViewModel)DataContext).ResumeCommand}"
+                              CommandParameter="{Binding}"
+                              IsVisible="{Binding CanResume}"
+                              ToolTip.Tip="{loc:Loc downloads.resume}">
+                        <Path Data="M4,3 L13,8 L4,13 Z"
+                              Fill="{DynamicResource TextSecondary}" />
+                      </Button>
+
+                      <!-- The folder sits immediately left of the close button, so
+                           the two file actions stay together at the end of the row. -->
+                      <Button Classes="icon"
+                              Command="{Binding $parent[ItemsControl].((vm:DownloadsViewModel)DataContext).RevealCommand}"
+                              CommandParameter="{Binding}"
+                              IsVisible="{Binding CanReveal}"
+                              ToolTip.Tip="{loc:Loc downloads.folder}">
+                        <Path Width="15" Height="15" Stretch="Uniform"
+                              Stroke="{DynamicResource TextSecondary}" StrokeThickness="1.6"
+                              StrokeLineCap="Round" StrokeJoin="Round"
+                              Data="M2,5 L7,5 L9,7 L16,7 L16,15 L2,15 Z M2,5 L2,15" />
+                      </Button>
+
+                      <Button Classes="icon"
+                              Command="{Binding $parent[ItemsControl].((vm:DownloadsViewModel)DataContext).RemoveCommand}"
+                              CommandParameter="{Binding}"
+                              ToolTip.Tip="{Binding RemoveTip}">
+                        <Path Data="M3,3 L11,11 M11,3 L3,11"
+                              Stroke="{DynamicResource TextSecondary}" StrokeThickness="1.8"
+                              StrokeLineCap="Round" />
+                      </Button>
+                    </StackPanel>
+                  </Grid>
+
                   <TextBlock Text="{Binding LiveDetail}" Classes="caption"
                              IsVisible="{Binding ShowLiveDetail}" />
                   <ProgressBar Minimum="0" Maximum="100" Value="{Binding Progress}"
+                               IsIndeterminate="{Binding IsProgressIndeterminate}"
                                IsVisible="{Binding ShowProgress}" />
                   <TextBlock Text="{Binding ErrorMessage}" Classes="caption"
                              Foreground="{DynamicResource DangerBrush}"
                              IsVisible="{Binding ErrorMessage, Converter={StaticResource NotEmpty}}" />
-                </StackPanel>
-
-                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4"
-                            VerticalAlignment="Top">
-                  <Border Classes="pill" Margin="0,0,4,0" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding StateLabel}" Classes="caption" />
-                  </Border>
-
-                  <Button Classes="icon"
-                          Command="{Binding $parent[ItemsControl].((vm:DownloadsViewModel)DataContext).PauseCommand}"
-                          CommandParameter="{Binding}"
-                          IsVisible="{Binding CanPause}"
-                          ToolTip.Tip="{loc:Loc downloads.pause}">
-                    <Path Data="M4,3 L6,3 L6,13 L4,13 Z M9,3 L11,3 L11,13 L9,13 Z"
-                          Fill="{DynamicResource TextSecondary}" />
-                  </Button>
-
-                  <Button Classes="icon"
-                          Command="{Binding $parent[ItemsControl].((vm:DownloadsViewModel)DataContext).ResumeCommand}"
-                          CommandParameter="{Binding}"
-                          IsVisible="{Binding CanResume}"
-                          ToolTip.Tip="{loc:Loc downloads.resume}">
-                    <Path Data="M4,3 L13,8 L4,13 Z"
-                          Fill="{DynamicResource TextSecondary}" />
-                  </Button>
-
-                  <Button Classes="icon"
-                          Command="{Binding $parent[ItemsControl].((vm:DownloadsViewModel)DataContext).RemoveCommand}"
-                          CommandParameter="{Binding}"
-                          ToolTip.Tip="{Binding RemoveTip}">
-                    <Path Data="M3,3 L11,11 M11,3 L3,11"
-                          Stroke="{DynamicResource TextSecondary}" StrokeThickness="1.8"
-                          StrokeLineCap="Round" />
-                  </Button>
                 </StackPanel>
 
               </Grid>

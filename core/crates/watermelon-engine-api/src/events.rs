@@ -23,10 +23,6 @@ pub enum EngineEvent {
         relative_path: String,
         kind: ArtifactKind,
     },
-    Warning {
-        code: String,
-        message: String,
-    },
 }
 
 pub trait EventSink: Send + Sync {

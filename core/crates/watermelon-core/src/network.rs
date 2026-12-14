@@ -5,7 +5,7 @@
 //! produce two identical jars, and an import racing a collection would leave
 //! the vault and the metadata out of sync.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -51,6 +51,14 @@ pub struct NetworkService {
     /// so a saved proxy applies without restarting the core.
     network_state: Arc<NetworkState>,
     collection: Mutex<()>,
+}
+
+/// Result of a cookie integrity pass.
+pub struct CookieRepair {
+    /// True when the stored list or the selection changed.
+    pub changed: bool,
+    /// Jar the settings should point at after the pass.
+    pub selected: Option<CookieJarId>,
 }
 
 impl NetworkService {
@@ -300,15 +308,22 @@ impl NetworkService {
                 .get(id)
                 .await
                 .map_err(|error| error.to_string())?
-                .is_some();
+                .is_some()
+                && self.usable(id).await;
             if !selected {
-                cookies.jar_id = self
+                let jars = self
                     .cookies
                     .list()
                     .await
-                    .map_err(|error| error.to_string())?
-                    .first()
-                    .map(|jar| jar.id);
+                    .map_err(|error| error.to_string())?;
+                let mut replacement = None;
+                for jar in jars {
+                    if self.usable(jar.id).await {
+                        replacement = Some(jar.id);
+                        break;
+                    }
+                }
+                cookies.jar_id = replacement;
             }
         }
         cookies.validate().map_err(|error| error.to_string())?;
@@ -347,7 +362,24 @@ impl NetworkService {
         self.cookies.list().await.map_err(|error| error.to_string())
     }
 
+    /// True when the encrypted contents of a jar can still be read.
+    ///
+    /// A row without a vault file is a leftover: it cannot be materialized for
+    /// an engine call, so the interface must not offer it as usable.
+    pub async fn usable(&self, id: CookieJarId) -> bool {
+        self.vault
+            .read(id)
+            .await
+            .map(|value| value.is_some())
+            .unwrap_or(false)
+    }
+
     /// Reads cookies from a browser profile, stores them and selects the jar.
+    ///
+    /// A second collection from the same browser and profile updates the
+    /// existing jar instead of adding another one. The session is the same, so
+    /// a new row would only multiply identical sources in the interface and
+    /// leave older rows pointing at cookies the site already rotated.
     pub async fn collect(
         &self,
         engine: &dyn Engine,
@@ -365,12 +397,22 @@ impl NetworkService {
         if parsed.is_empty() {
             return Err("the browser profile returned no cookies".to_string());
         }
+        let source = CookieJarSource::Browser {
+            browser,
+            profile: profile.map(str::to_string),
+        };
+        let target = source.browser_target();
+        let existing = self
+            .cookies
+            .list()
+            .await
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .find(|jar| jar.source.browser_target() == target)
+            .map(|jar| jar.id);
         let jar = CookieJar {
-            id: CookieJarId::new(),
-            source: CookieJarSource::Browser {
-                browser,
-                profile: profile.map(str::to_string),
-            },
+            id: existing.unwrap_or_else(CookieJarId::new),
+            source,
             domains: parsed.domains(),
             cookie_count: parsed.cookies.len() as u32,
             collected_at: Utc::now(),
@@ -392,6 +434,137 @@ impl NetworkService {
                 .field("cookies", jar.cookie_count.to_string()),
         );
         Ok(jar)
+    }
+
+    /// Re-reads a browser jar in place.
+    ///
+    /// A site can rotate its session cookies at any moment. When a request is
+    /// rejected for authentication, the newest browser state is the only
+    /// source that can repair the jar without user input. The jar keeps its id,
+    /// so the selection and every client reference stay valid.
+    pub async fn refresh(
+        &self,
+        engine: &dyn Engine,
+        engine_context: &EngineContext,
+        id: CookieJarId,
+    ) -> Result<bool, String> {
+        let Some(jar) = self
+            .cookies
+            .get(id)
+            .await
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(false);
+        };
+        let Some((browser, profile)) = jar.source.browser_target() else {
+            return Ok(false);
+        };
+        // The lock is taken before the extraction: two refreshes of one profile
+        // would read the same database and the later write could replace a
+        // newer session with an older one.
+        let _guard = self.collection.lock().await;
+        let plaintext = engine
+            .extract_cookies(browser, profile.as_deref(), engine_context)
+            .await
+            .map_err(|error| error.info.message.clone())?;
+        let parsed =
+            ParsedCookieJar::parse_netscape(&plaintext).map_err(|error| error.to_string())?;
+        if parsed.is_empty() {
+            return Err("the browser profile returned no cookies".to_string());
+        }
+        let mut updated = jar;
+        updated.domains = parsed.domains();
+        updated.cookie_count = parsed.cookies.len() as u32;
+        updated.collected_at = Utc::now();
+        updated.expires_at = parsed.expires_at();
+        self.vault
+            .write(id, &plaintext)
+            .await
+            .map_err(|error| error.to_string())?;
+        self.cookies
+            .upsert(&updated)
+            .await
+            .map_err(|error| error.to_string())?;
+        self.logger.log(
+            LogEntry::new(
+                LogLevel::Info,
+                "network",
+                "cookie jar refreshed from browser",
+            )
+            .field("jar_id", id.to_string())
+            .field("cookies", updated.cookie_count.to_string()),
+        );
+        Ok(true)
+    }
+
+    /// Removes jars whose contents are gone and folds duplicate browser jars.
+    ///
+    /// The database can outlive the encrypted files, and older builds created a
+    /// new jar for every collection. A row that cannot be materialized must not
+    /// stay in the list, and one browser profile must have one jar. The newest
+    /// jar wins because the list is ordered by collection time.
+    pub async fn prune(&self) -> Result<CookieRepair, String> {
+        let _guard = self.collection.lock().await;
+        let settings = self
+            .settings_store
+            .load()
+            .await
+            .map_err(|error| error.to_string())?;
+        let enabled = settings.network.cookies.mode == CookieMode::Jar;
+        let mut selected = if enabled {
+            settings.network.cookies.jar_id
+        } else {
+            None
+        };
+        let original = selected;
+        let jars = self
+            .cookies
+            .list()
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut targets: HashSet<(CookieBrowser, Option<String>)> = HashSet::new();
+        let mut kept: Vec<CookieJar> = Vec::new();
+        let mut changed = false;
+        for jar in jars {
+            let usable = self.usable(jar.id).await;
+            if !usable {
+                self.remove_locked(jar.id).await?;
+                if selected == Some(jar.id) {
+                    selected = None;
+                }
+                changed = true;
+                continue;
+            }
+            if let Some(target) = jar.source.browser_target() {
+                if !targets.insert(target.clone()) {
+                    self.remove_locked(jar.id).await?;
+                    if selected == Some(jar.id) {
+                        selected = kept
+                            .iter()
+                            .find(|other| other.source.browser_target().as_ref() == Some(&target))
+                            .map(|other| other.id);
+                    }
+                    changed = true;
+                    continue;
+                }
+            }
+            kept.push(jar);
+        }
+        if enabled && selected.is_none() {
+            selected = kept.first().map(|jar| jar.id);
+        }
+        if selected != original {
+            let mut updated = settings;
+            updated.network.cookies.jar_id = selected;
+            self.settings_store
+                .save(&updated)
+                .await
+                .map_err(|error| error.to_string())?;
+            *self.settings_cache.write().await = updated;
+            self.notify_changed();
+            changed = true;
+        }
+        Ok(CookieRepair { changed, selected })
     }
 
     /// Imports a Netscape cookie file supplied by the user.
@@ -440,14 +613,7 @@ impl NetworkService {
     /// The mode is left untouched: only an explicit switch change disables it.
     pub async fn delete(&self, id: CookieJarId) -> Result<(), String> {
         let _guard = self.collection.lock().await;
-        self.vault
-            .remove(id)
-            .await
-            .map_err(|error| error.to_string())?;
-        self.cookies
-            .delete(id)
-            .await
-            .map_err(|error| error.to_string())?;
+        self.remove_locked(id).await?;
         let mut settings = self
             .settings_store
             .load()
@@ -468,6 +634,19 @@ impl NetworkService {
             self.notify_changed();
         }
         Ok(())
+    }
+
+    /// Deletes a jar from the vault and the database. The caller holds the
+    /// collection lock, so a rotation cannot write into a jar being removed.
+    async fn remove_locked(&self, id: CookieJarId) -> Result<(), String> {
+        self.vault
+            .remove(id)
+            .await
+            .map_err(|error| error.to_string())?;
+        self.cookies
+            .delete(id)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     async fn select_jar(&self, id: CookieJarId) -> Result<(), String> {

@@ -17,6 +17,7 @@ use watermelon_toolchain::ToolchainManager;
 
 use crate::engine_registry::EngineRegistry;
 use crate::network::NetworkService;
+use crate::preview::PreviewService;
 use crate::progress::ProgressCache;
 
 /// Why an engine context could not be built.
@@ -67,6 +68,7 @@ pub struct CoreContext {
     pub network: Arc<NetworkService>,
     pub finalizer: Arc<Finalizer>,
     pub progress: Arc<ProgressCache>,
+    pub previews: Arc<PreviewService>,
     pub store: Arc<dyn watermelon_ports::JobStore>,
     pub tasks: Arc<dyn watermelon_ports::TaskStore>,
     pub library: Arc<dyn watermelon_ports::LibraryStore>,

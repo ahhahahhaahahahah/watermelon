@@ -12,8 +12,13 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use watermelon_application::Finalizer;
 use watermelon_core::{
-    api::ApiService, context::CoreContext, events::DomainEventBus, maintenance, services,
-    EngineRegistry, NetworkService, ProbeService, ProgressCache, Scheduler, UpdateCoordinator,
+    api::ApiService,
+    context::CoreContext,
+    events::DomainEventBus,
+    maintenance,
+    preview::{PreviewCache, PreviewService},
+    services, EngineRegistry, NetworkService, ProbeService, ProgressCache, Scheduler,
+    UpdateCoordinator,
 };
 use watermelon_domain::EngineId;
 use watermelon_engine_fake::FakeEngine;
@@ -112,7 +117,12 @@ async fn run(arguments: Arguments) -> Result<(), String> {
 
     let ipc_bus = Arc::new(CoreEventBus::new());
     let progress = Arc::new(ProgressCache::new());
-    let domain_bus = Arc::new(DomainEventBus::new(ipc_bus.clone(), progress.clone()));
+    let preview_cache = Arc::new(PreviewCache::new(data_dir.join("previews")));
+    let domain_bus = Arc::new(DomainEventBus::new(
+        ipc_bus.clone(),
+        progress.clone(),
+        preview_cache.clone(),
+    ));
 
     let mut engines = EngineRegistry::new();
     engines.register(Arc::new(YtDlpEngine::new()));
@@ -151,6 +161,14 @@ async fn run(arguments: Arguments) -> Result<(), String> {
         network_state.clone(),
     ));
 
+    let previews = Arc::new(PreviewService::new(
+        preview_cache,
+        http.clone(),
+        store.clone(),
+        domain_bus.clone(),
+        logger.clone(),
+    ));
+
     let context = Arc::new(CoreContext {
         data_dir: data_dir.clone(),
         os: version_string(),
@@ -171,6 +189,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
         network,
         finalizer,
         progress: progress.clone(),
+        previews,
         store: store.clone(),
         tasks: store.clone(),
         library: store.clone(),
@@ -181,6 +200,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
     });
 
     services::ensure_defaults(&context).await?;
+    services::ensure_previews(&context).await?;
     services::load_active_toolchain(&context).await?;
     services::recover_interrupted(&context).await?;
 

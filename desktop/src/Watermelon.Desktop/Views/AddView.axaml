@@ -1,7 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Watermelon.Desktop.ViewModels"
-             xmlns:models="using:Watermelon.Desktop.Models"
              xmlns:views="using:Watermelon.Desktop.Views"
              xmlns:loc="using:Watermelon.Desktop.Localization"
              x:Class="Watermelon.Desktop.Views.AddView"
@@ -32,7 +31,7 @@
 
       <!-- The spacer centers the composer while the page has no other content.
            Its height is animated by the view, so the composer glides up when
-           items, quality options or downloads appear. -->
+           the parameters card or a download appears. -->
       <Border x:Name="ComposerSpacer" Height="0">
         <Border.Transitions>
           <Transitions>
@@ -45,7 +44,7 @@
            add page is the main screen, so the brand is the heading. -->
       <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Center">
         <views:BrandMark Width="44" Height="44" VerticalAlignment="Center"
-                         Classes.spin="{Binding Downloads.IsDownloading}" />
+                         Classes.spin="{Binding IsDownloading}" />
         <TextBlock Text="Watermelon" FontSize="34" FontWeight="SemiBold"
                    VerticalAlignment="Center" />
       </StackPanel>
@@ -64,9 +63,10 @@
                     IsEnabled="{Binding !IsQuickStarting}">
               <TextBlock Text="{loc:Loc add.quick}" />
             </Button>
+            <!-- Parameters open without a link: they describe every download,
+                 not the source currently typed above. -->
             <Button Grid.Column="2"
-                    Command="{Binding ConfigureCommand}"
-                    IsEnabled="{Binding !IsInspecting}">
+                    Command="{Binding Parameters.ToggleCommand}">
               <TextBlock Text="{loc:Loc add.configure}" />
             </Button>
           </Grid>
@@ -77,85 +77,55 @@
         </StackPanel>
       </Border>
 
-      <Border Classes="card" IsVisible="{Binding ShowItems}">
+      <!-- The card edits the stored defaults the core applies to every download.
+           A choice is saved as soon as it changes, so the download button never
+           carries options of its own. -->
+      <Border Classes="card" IsVisible="{Binding Parameters.IsOpen}">
         <StackPanel Spacing="12">
-          <Grid ColumnDefinitions="*,Auto">
-            <TextBlock Grid.Column="0" Text="{loc:Loc add.items}" Classes="h2" />
-            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
-              <Button Classes="ghost" Command="{Binding SelectAllCommand}">
-                <TextBlock Text="{loc:Loc add.select_all}" Classes="caption" />
-              </Button>
-              <Button Classes="ghost" Command="{Binding SelectNoneCommand}">
-                <TextBlock Text="{loc:Loc add.select_none}" Classes="caption" />
-              </Button>
-            </StackPanel>
-          </Grid>
-
-          <ListBox ItemsSource="{Binding Items}" MaxHeight="360" Background="Transparent">
-            <ListBox.ItemTemplate>
-              <DataTemplate x:DataType="models:ProbeItemRow">
-                <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,4">
-                  <CheckBox Grid.Column="0" IsChecked="{Binding IsSelected}" Margin="0,0,10,0" />
-                  <StackPanel Grid.Column="1" Spacing="2">
-                    <TextBlock Text="{Binding Title}" />
-                    <TextBlock Text="{Binding Subtitle}" Classes="caption" />
-                  </StackPanel>
-                  <Border Grid.Column="2" Classes="pill" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding Duration}" Classes="caption" />
-                  </Border>
-                </Grid>
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
-
-          <TextBlock Text="{loc:Loc add.nothing}" Classes="caption"
-                     IsVisible="{Binding Items.Count, Converter={StaticResource Zero}}" />
-        </StackPanel>
-      </Border>
-
-      <Border Classes="card" IsVisible="{Binding ShowQuality}">
-        <StackPanel Spacing="12">
-          <TextBlock Text="{Binding OptionsTitle}" Classes="h2" />
-          <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="12">
-            <!-- One selector is visible at a time, so the card keeps a single
-                 choice in a single place instead of growing a second control. -->
-            <ComboBox Grid.Column="0" Width="160"
-                      ItemsSource="{Binding QualityOptions}"
-                      SelectedItem="{Binding SelectedQuality}"
-                      IsVisible="{Binding !AudioOnly}">
+          <TextBlock Text="{loc:Loc parameters.title}" Classes="h2" />
+          <Grid ColumnDefinitions="Auto,Auto,*" ColumnSpacing="10">
+            <ComboBox Grid.Column="0" Width="150"
+                      ItemsSource="{Binding Parameters.Heights}"
+                      SelectedItem="{Binding Parameters.SelectedHeight}"
+                      IsVisible="{Binding Parameters.ShowHeight}">
               <ComboBox.ItemTemplate>
                 <DataTemplate x:DataType="vm:SettingOption">
                   <TextBlock Text="{Binding Label}" />
                 </DataTemplate>
               </ComboBox.ItemTemplate>
             </ComboBox>
-            <ComboBox Grid.Column="0" Width="160"
-                      ItemsSource="{Binding AudioFormats}"
-                      SelectedItem="{Binding AudioFormat}"
-                      IsVisible="{Binding AudioOnly}" />
-            <!-- Both per-download switches read as choices, not as form
-                 controls, so they share one chip style. -->
+            <ComboBox Grid.Column="0" Width="150"
+                      ItemsSource="{Binding Parameters.AudioFormats}"
+                      SelectedItem="{Binding Parameters.AudioFormat}"
+                      IsVisible="{Binding Parameters.AudioOnly}" />
             <ToggleButton Grid.Column="1" Classes="chip" VerticalAlignment="Center"
                           Content="{loc:Loc add.audio}"
-                          IsChecked="{Binding AudioOnly}" />
+                          IsChecked="{Binding Parameters.AudioOnly}" />
             <ToggleButton Grid.Column="2" Classes="chip" VerticalAlignment="Center"
                           HorizontalAlignment="Left"
                           Content="{loc:Loc add.no_ads}"
-                          IsChecked="{Binding RemoveAds}" />
-            <Button Grid.Column="3" Classes="primary"
-                    Command="{Binding CreateCommand}"
-                    IsEnabled="{Binding CanCreate}">
-              <TextBlock Text="{loc:Loc add.download}" />
-            </Button>
+                          IsChecked="{Binding Parameters.RemoveAds}" />
           </Grid>
-          <TextBlock Text="{loc:Loc add.quality_hint}" Classes="caption"
-                     IsVisible="{Binding ShowQualityHint}" />
+          <CheckBox Content="{loc:Loc parameters.height_cap}"
+                    IsChecked="{Binding Parameters.HeightCap}"
+                    IsVisible="{Binding Parameters.ShowHeight}" />
+          <StackPanel Spacing="6">
+            <Button Classes="primary" HorizontalAlignment="Left"
+                    Click="OnBrowseOutputRoot">
+              <TextBlock Text="{loc:Loc parameters.output_folder}" />
+            </Button>
+            <TextBlock Text="{Binding Parameters.OutputRootPath}" Classes="caption mono"
+                       TextTrimming="CharacterEllipsis" />
+          </StackPanel>
+          <TextBlock Text="{Binding Parameters.Error}" Classes="caption"
+                     Foreground="{DynamicResource DangerBrush}"
+                     IsVisible="{Binding Parameters.Error, Converter={StaticResource NotEmpty}}" />
         </StackPanel>
       </Border>
 
       <!-- The list has its own collapse control so a long history never pushes
            the composer out of view. The heading and the toggle stay visible
-           while the rows are hidden. -->
+           while the cards are hidden. -->
       <StackPanel Spacing="10" IsVisible="{Binding ShowDownloadsToggle}">
         <Grid ColumnDefinitions="*,Auto">
           <TextBlock Grid.Column="0" Text="{loc:Loc downloads.title}" Classes="h2"

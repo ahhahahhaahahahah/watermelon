@@ -11,10 +11,11 @@ namespace Watermelon.Desktop.ViewModels;
 /// <summary>
 /// Downloads section of the add page.
 ///
-/// A row carries everything the section renders: the scheduler already pushes
-/// an aggregate with speed and remaining time, so the section never queries
-/// task detail. Rows are reconciled by id, so a progress tick updates a row in
-/// place instead of rebuilding the list.
+/// The section renders one card per task, so a playlist shows every item and
+/// every card owns its own pause, resume, folder and remove actions. Cards are
+/// reconciled by id, so a progress tick updates a card in place instead of
+/// rebuilding the list. A card is hidden until its preview attempt finished;
+/// the core sends the change that makes it visible.
 /// </summary>
 public sealed partial class DownloadsViewModel : ViewModelBase
 {
@@ -29,15 +30,15 @@ public sealed partial class DownloadsViewModel : ViewModelBase
         _host = host;
     }
 
-    public ObservableCollection<JobRow> Jobs { get; } = new();
+    public ObservableCollection<TaskRow> Tasks { get; } = new();
 
-    public bool HasJobs => Jobs.Count > 0;
+    public bool HasTasks => Tasks.Any(task => task.PreviewReady);
 
-    /// <summary>True while at least one job is transferring data.</summary>
-    public bool IsDownloading => Jobs.Any(job => job.State == "running");
+    /// <summary>True while at least one task is transferring data.</summary>
+    public bool IsDownloading => Tasks.Any(task => task.State == "running");
 
     /// <summary>
-    /// Loads the job list.
+    /// Loads the newest task cards.
     ///
     /// A snapshot can arrive while an earlier load is still running, so only the
     /// newest answer is applied. The continuation stays on the caller's context:
@@ -49,14 +50,14 @@ public sealed partial class DownloadsViewModel : ViewModelBase
         try
         {
             var response = Responses.EnsureSuccess(
-                await _host.CallAsync(Requests.Jobs(200), cancellationToken));
+                await _host.CallAsync(Requests.RecentTasks(300), cancellationToken));
             if (version != _loadVersion)
             {
                 return;
             }
-            if (response.KindCase == Response.KindOneofCase.Jobs)
+            if (response.KindCase == Response.KindOneofCase.Tasks)
             {
-                Reconcile(response.Jobs.Jobs);
+                Reconcile(response.Tasks.Tasks);
             }
         }
         catch (Exception error)
@@ -69,72 +70,90 @@ public sealed partial class DownloadsViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Reconciles the list with a stored job set.
+    /// Reconciles the cards with a stored task set.
     ///
-    /// Existing rows keep their position and their visual tree; missing rows are
-    /// appended and rows the core no longer knows are removed.
+    /// Existing cards keep their visual tree and their loaded preview; the order
+    /// follows the core, which lists the newest job first and its items in
+    /// playlist order.
     /// </summary>
-    private void Reconcile(IEnumerable<JobDto> jobs)
+    private void Reconcile(IEnumerable<TaskDto> tasks)
     {
-        var seen = new HashSet<string>();
-        foreach (var dto in jobs)
+        var byId = Tasks.ToDictionary(task => task.Id, StringComparer.Ordinal);
+        var ordered = new List<TaskRow>();
+        foreach (var dto in tasks)
         {
-            seen.Add(dto.Id);
-            var row = Jobs.FirstOrDefault(item => item.Id == dto.Id);
-            if (row is null)
+            if (byId.TryGetValue(dto.Id, out var row))
             {
-                Jobs.Add(new JobRow(dto));
+                row.Update(dto);
+                byId.Remove(dto.Id);
             }
             else
             {
-                row.Update(dto);
+                row = new TaskRow(dto);
             }
+            ordered.Add(row);
         }
-        for (var index = Jobs.Count - 1; index >= 0; index--)
+        Tasks.Clear();
+        foreach (var row in ordered)
         {
-            if (!seen.Contains(Jobs[index].Id))
-            {
-                Jobs.RemoveAt(index);
-            }
+            Tasks.Add(row);
         }
-        NotifyJobsChanged();
+        NotifyTasksChanged();
     }
 
     [RelayCommand]
-    private Task PauseAsync(JobRow? job)
+    private Task PauseAsync(TaskRow? task)
     {
-        return job is null ? Task.CompletedTask : RunAsync(Requests.PauseJob(job.Id));
+        return task is null ? Task.CompletedTask : RunAsync(Requests.PauseTask(task.Id));
     }
 
     [RelayCommand]
-    private Task ResumeAsync(JobRow? job)
+    private Task ResumeAsync(TaskRow? task)
     {
-        return job is null ? Task.CompletedTask : RunAsync(Requests.ResumeJob(job.Id));
+        return task is null ? Task.CompletedTask : RunAsync(Requests.ResumeTask(task.Id));
+    }
+
+    /// <summary>Opens the finished file of one card.</summary>
+    [RelayCommand]
+    private Task OpenAsync(TaskRow? task)
+    {
+        return task is null || !task.CanOpen
+            ? Task.CompletedTask
+            : RunAsync(Requests.OpenLibraryEntry(task.LibraryEntryId));
+    }
+
+    /// <summary>Reveals the finished file of one card in the file manager.</summary>
+    [RelayCommand]
+    private Task RevealAsync(TaskRow? task)
+    {
+        return task is null || !task.CanReveal
+            ? Task.CompletedTask
+            : RunAsync(Requests.RevealLibraryEntry(task.LibraryEntryId));
     }
 
     /// <summary>
-    /// Removes a job.
+    /// Removes one card.
     ///
-    /// An active job is cancelled: the core stops its runner, discards staging
-    /// and answers once the partial files are gone. A finished job only loses
-    /// its row; the downloaded file and its library record stay. The row
-    /// disappears immediately and a failure reloads the list so the UI never
-    /// keeps a row the core still owns.
+    /// An active task is cancelled: the core stops its runner, discards staging
+    /// and drops the preview. A finished task only loses its card; the
+    /// downloaded file and its library record stay. The card disappears
+    /// immediately and a failure reloads the list so the UI never keeps a card
+    /// the core still owns.
     /// </summary>
     [RelayCommand]
-    private async Task RemoveAsync(JobRow? job)
+    private async Task RemoveAsync(TaskRow? task)
     {
-        if (job is null)
+        if (task is null)
         {
             return;
         }
         Error = string.Empty;
-        Jobs.Remove(job);
-        NotifyJobsChanged();
+        Tasks.Remove(task);
+        NotifyTasksChanged();
         try
         {
             Responses.EnsureSuccess(
-                await _host.CallAsync(Requests.RemoveJob(job.Id), CancellationToken.None));
+                await _host.CallAsync(Requests.RemoveTask(task.Id), CancellationToken.None));
         }
         catch (Exception error)
         {
@@ -160,73 +179,144 @@ public sealed partial class DownloadsViewModel : ViewModelBase
     {
         switch (value.KindCase)
         {
-            case Event.KindOneofCase.JobChanged:
-                ApplyJob(value.JobChanged.Job);
+            case Event.KindOneofCase.TaskChanged:
+                ApplyTask(value.TaskChanged.Task);
                 break;
-            case Event.KindOneofCase.JobProgress:
-                ApplyProgress(value.JobProgress);
+            case Event.KindOneofCase.TaskProgress:
+                ApplyProgress(value.TaskProgress);
+                break;
+            case Event.KindOneofCase.TaskRemoved:
+                RemoveRow(value.TaskRemoved.TaskId);
                 break;
             case Event.KindOneofCase.JobRemoved:
-                RemoveRow(value.JobRemoved.JobId);
+                RemoveJob(value.JobRemoved.JobId);
+                break;
+            case Event.KindOneofCase.LibraryChanged:
+                _ = ApplyLibraryAsync(value.LibraryChanged.Entry);
                 break;
         }
     }
 
-    private void ApplyJob(JobDto? dto)
+    /// <summary>
+    /// Applies one task.
+    ///
+    /// A new card joins the cards of its job, so items of one playlist stay
+    /// together and a new job appears above the older ones.
+    /// </summary>
+    private void ApplyTask(TaskDto? dto)
     {
         if (dto is null)
         {
             return;
         }
-        var row = Jobs.FirstOrDefault(job => job.Id == dto.Id);
-        if (row is null)
-        {
-            Jobs.Insert(0, new JobRow(dto));
-        }
-        else
+        var row = Tasks.FirstOrDefault(task => task.Id == dto.Id);
+        if (row is not null)
         {
             row.Update(dto);
         }
-        NotifyJobsChanged();
+        else
+        {
+            var siblings = Tasks.Count(task => task.JobId == dto.JobId);
+            var first = Tasks.FirstOrDefault(task => task.JobId == dto.JobId);
+            var index = first is null ? 0 : Tasks.IndexOf(first) + siblings;
+            Tasks.Insert(index, new TaskRow(dto));
+        }
+        NotifyTasksChanged();
     }
 
-    private void ApplyProgress(JobProgressDto? progress)
+    private void ApplyProgress(TaskProgressDto? progress)
     {
         if (progress is null)
         {
             return;
         }
-        Jobs.FirstOrDefault(job => job.Id == progress.JobId)?.UpdateProgress(progress);
+        Tasks.FirstOrDefault(task => task.Id == progress.TaskId)?.UpdateProgress(progress);
+        OnPropertyChanged(nameof(IsDownloading));
+    }
+
+    /// <summary>
+    /// Records the finished file on its card.
+    ///
+    /// The change event carries the library entry without an absolute path,
+    /// because the event bus has no output roots. The card asks for the entry
+    /// once, which returns the resolved path the open, reveal and drag actions
+    /// need. A failed request leaves the card without file actions instead of
+    /// pointing at a path that does not exist.
+    /// </summary>
+    private async Task ApplyLibraryAsync(LibraryEntryDto? entry)
+    {
+        if (entry is null)
+        {
+            return;
+        }
+        try
+        {
+            var response = Responses.EnsureSuccess(
+                await _host.CallAsync(
+                    Requests.GetLibraryEntry(entry.Id),
+                    CancellationToken.None));
+            if (response.KindCase != Response.KindOneofCase.LibraryEntry)
+            {
+                return;
+            }
+            var dto = response.LibraryEntry;
+            var row = Tasks.FirstOrDefault(task => task.Id == dto.TaskId);
+            if (row is null)
+            {
+                return;
+            }
+            var primary = dto.Artifacts
+                .FirstOrDefault(artifact => artifact.Kind is "video" or "audio")
+                ?? dto.Artifacts.FirstOrDefault();
+            row.SetLibrary(dto.Id, primary?.AbsolutePath ?? string.Empty);
+            NotifyTasksChanged();
+        }
+        catch (Exception error)
+        {
+            Error = error.Message;
+        }
     }
 
     private void RemoveRow(string id)
     {
-        var row = Jobs.FirstOrDefault(job => job.Id == id);
+        var row = Tasks.FirstOrDefault(task => task.Id == id);
         if (row is null)
         {
             return;
         }
-        Jobs.Remove(row);
-        NotifyJobsChanged();
+        Tasks.Remove(row);
+        NotifyTasksChanged();
+    }
+
+    private void RemoveJob(string jobId)
+    {
+        for (var index = Tasks.Count - 1; index >= 0; index--)
+        {
+            if (Tasks[index].JobId == jobId)
+            {
+                Tasks.RemoveAt(index);
+            }
+        }
+        NotifyTasksChanged();
     }
 
     /// <summary>
     /// Raises the aggregate flags the add page renders.
     ///
-    /// A row changes its state without changing the list, so both flags are
-    /// raised on every reconciliation and every job update.
+    /// A card changes its state without changing the list, so both flags are
+    /// raised on every reconciliation and every card update.
     /// </summary>
-    private void NotifyJobsChanged()
+    private void NotifyTasksChanged()
     {
-        OnPropertyChanged(nameof(HasJobs));
+        OnPropertyChanged(nameof(HasTasks));
         OnPropertyChanged(nameof(IsDownloading));
     }
 
     public override void RefreshLocalization()
     {
-        foreach (var job in Jobs)
+        foreach (var task in Tasks)
         {
-            job.RefreshLocalization();
+            task.RefreshLocalization();
         }
         base.RefreshLocalization();
     }

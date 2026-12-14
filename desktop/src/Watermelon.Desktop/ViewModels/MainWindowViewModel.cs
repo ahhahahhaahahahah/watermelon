@@ -11,11 +11,10 @@ namespace Watermelon.Desktop.ViewModels;
 /// Shell view model: page switching, connection banner, update overlay and
 /// event routing.
 ///
-/// The add page is the main screen; settings open over it from a gear above the
-/// composer. The shell shows a banner only while something needs the user's
-/// attention: a lost connection or a warning pushed by the core. Events arrive
-/// on a background thread and are marshalled to the UI thread before any
-/// collection is touched.
+/// The add page is the main screen; settings open over it from a gear. The shell
+/// shows a banner only while something needs the user's attention: a lost
+/// connection or a warning pushed by the core. Events arrive on a background
+/// thread and are marshalled to the UI thread before any collection is touched.
 ///
 /// After an application update the core keeps a restart marker until the window
 /// confirms that cookies, settings and downloads are back from the database.
@@ -27,7 +26,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly CoreHostService _host;
     private readonly ThemeService _theme = new();
     private CancellationTokenSource? _lifetime;
-    private bool _reconnecting;
     private string _bannerCode = string.Empty;
     private string _bannerDetail = string.Empty;
 
@@ -99,8 +97,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     /// Loads every piece of state the window renders.
     ///
     /// The order matters: settings and the options catalog are applied before
-    /// the update overlay is removed, because a quick download reads the stored
-    /// defaults and the quality list is built from the catalog.
+    /// the update overlay is removed, because the parameters card reads the
+    /// stored defaults and its lists are built from the catalog.
     /// </summary>
     private async Task LoadAsync(CancellationToken cancellationToken)
     {
@@ -148,7 +146,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         Avalonia.Threading.Dispatcher.UIThread.Post(() =>
         {
-            _reconnecting = !connected;
             if (connected)
             {
                 ClearBanner();
@@ -163,33 +160,30 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         Avalonia.Threading.Dispatcher.UIThread.Post(() => ApplySnapshot(snapshot));
     }
 
-    /// <summary>Applies one stored snapshot to both pages.</summary>
+    /// <summary>Applies one stored snapshot to the pages.</summary>
     private void ApplySnapshot(SnapshotDto snapshot)
     {
-        Settings.Apply(snapshot.Settings ?? new SettingsDto());
-        Settings.ApplyOutputRoot(snapshot.OutputRoot);
-        Settings.ApplyOptionsCatalog(snapshot.OptionsCatalog);
-        Add.ApplyOptionsCatalog(snapshot.OptionsCatalog);
-        _theme.Apply(snapshot.Settings?.Theme ?? "system");
+        var settings = snapshot.Settings ?? new SettingsDto();
+        Settings.Apply(settings);
+        Add.Parameters.Apply(settings);
+        Add.Parameters.ApplyOptionsCatalog(snapshot.OptionsCatalog);
+        Add.Parameters.ApplyOutputRoot(snapshot.OutputRoot);
+        _theme.Apply(settings.Theme);
         HasBanner = false;
         _bannerCode = string.Empty;
     }
 
     private void OnEvent(Event value)
     {
-        // The downloads section renders job aggregates only. Task-level events
-        // are a headless detail and must not reach the desktop thread.
-        if (value.KindCase is Event.KindOneofCase.TaskChanged or Event.KindOneofCase.TaskProgress)
+        // A probe is a headless detail: the add page sends one quick download
+        // request and the core resolves the source itself, so probe events never
+        // reach the window.
+        if (value.KindCase == Event.KindOneofCase.Probe)
         {
             return;
         }
         Avalonia.Threading.Dispatcher.UIThread.Post(() =>
         {
-            if (value.KindCase == Event.KindOneofCase.Probe)
-            {
-                Add.HandleEvent(value);
-                return;
-            }
             Add.Downloads.HandleEvent(value);
             if (value.KindCase == Event.KindOneofCase.SettingsChanged)
             {
@@ -197,12 +191,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 if (settings is not null)
                 {
                     Settings.Apply(settings);
+                    Add.Parameters.Apply(settings);
                     _theme.Apply(settings.Theme);
-                    _ = Settings.LoadOutputRootAsync();
                     // The stored cookie selection may have been replaced by the
                     // core, so the jar list follows the same snapshot instead of
-                    // a local guess.
+                    // a local guess. The output folder lives in the parameters
+                    // card, so it follows the change too.
                     _ = Settings.LoadCookiesAsync();
+                    _ = Add.Parameters.LoadAsync(CancellationToken.None);
                 }
             }
             if (value.KindCase == Event.KindOneofCase.UpdateChanged)
@@ -317,6 +313,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private void OpenSettings()
     {
         IsSettingsOpen = true;
+        // The jar list and the output folder can change while the page is
+        // closed, so the page refreshes both when it becomes visible.
+        _ = Settings.LoadCookiesAsync();
+        _ = Add.Parameters.LoadAsync(CancellationToken.None);
     }
 
     /// <summary>Returns to the add page when settings are open.</summary>

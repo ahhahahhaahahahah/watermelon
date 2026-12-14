@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 
 use watermelon_domain::{
     AppSettings, Artifact, AudioFormat, CookieJar, CookieMode, CookieSettings, DownloadOptions,
-    Job, JobManifest, JobProgress, Language, LibraryEntry, MediaItem, NamingTemplates,
-    NetworkSettings, Profile, ProxyEndpoint, ProxyMode, ProxyScheme, ProxySettings, Quality, Task,
-    TaskProgress, ThemeMode, ToolchainRecord, UpdateStatus,
+    Job, JobManifest, JobProgress, Language, LibraryEntry, LibraryEntryId, MediaItem,
+    NamingTemplates, NetworkSettings, Profile, ProxyEndpoint, ProxyMode, ProxyScheme,
+    ProxySettings, Quality, Task, TaskProgress, ThemeMode, ToolchainRecord, UpdateStatus,
 };
 use watermelon_ipc::proto::{
     probe_event_dto, ArtifactDto, CookieJarDto, CookieSelectionPatch, DownloadOptionsCatalogDto,
@@ -20,6 +20,8 @@ use watermelon_ipc::proto::{
     ToolchainDto, UpdateApplicationDto, UpdateStatusDto, UpdateToolchainDto,
 };
 use watermelon_ports::{ProbeEvent, ProxyTest};
+
+use crate::preview::PreviewState;
 
 fn error_to_dto(error: &watermelon_domain::ErrorInfo) -> ErrorDto {
     ErrorDto {
@@ -136,7 +138,17 @@ pub fn options_catalog_to_dto() -> DownloadOptionsCatalogDto {
     }
 }
 
-pub fn task_to_dto(task: &Task, size_bytes: u64) -> TaskDto {
+pub fn task_to_dto(
+    task: &Task,
+    size_bytes: u64,
+    preview: &PreviewState,
+    library_entry_id: Option<LibraryEntryId>,
+) -> TaskDto {
+    let (thumbnail_path, preview_ready) = match preview {
+        PreviewState::Ready(path) => (path.to_string_lossy().to_string(), true),
+        PreviewState::Missing => (String::new(), true),
+        PreviewState::Pending => (String::new(), false),
+    };
     TaskDto {
         id: task.id.to_string(),
         job_id: task.job_id.to_string(),
@@ -151,6 +163,12 @@ pub fn task_to_dto(task: &Task, size_bytes: u64) -> TaskDto {
         updated_at: task.updated_at.to_rfc3339(),
         error: task.error.as_ref().map(error_to_dto),
         size_bytes,
+        thumbnail_path,
+        preview_ready,
+        library_entry_id: library_entry_id
+            .map(|id| id.to_string())
+            .unwrap_or_default(),
+        primary_path: String::new(),
     }
 }
 
@@ -239,6 +257,8 @@ pub fn settings_to_dto(settings: &AppSettings) -> SettingsDto {
         quick_download_height: settings.quick_download.height,
         quick_download_height_cap: settings.quick_download.height_cap,
         quick_download_remove_ads: settings.quick_download.remove_ads,
+        quick_download_audio_only: settings.quick_download.audio_only,
+        quick_download_audio_format: settings.quick_download.audio_format.as_str().to_string(),
     }
 }
 
@@ -338,7 +358,7 @@ pub fn proxy_test_to_dto(test: &ProxyTest) -> NetworkTestDto {
     }
 }
 
-pub fn cookie_jar_to_dto(jar: &CookieJar, active: bool) -> CookieJarDto {
+pub fn cookie_jar_to_dto(jar: &CookieJar, active: bool, usable: bool) -> CookieJarDto {
     CookieJarDto {
         id: jar.id.to_string(),
         source: jar.source.describe(),
@@ -351,6 +371,7 @@ pub fn cookie_jar_to_dto(jar: &CookieJar, active: bool) -> CookieJarDto {
             .unwrap_or_default(),
         has_expires_at: jar.expires_at.is_some(),
         active,
+        usable,
     }
 }
 
@@ -406,6 +427,17 @@ pub fn apply_settings_patch(
     }
     if let Some(value) = patch.quick_download_remove_ads {
         settings.quick_download.remove_ads = value;
+    }
+    if let Some(value) = patch.quick_download_audio_only {
+        settings.quick_download.audio_only = value;
+    }
+    if let Some(value) = &patch.quick_download_audio_format {
+        settings.quick_download.audio_format = AudioFormat::parse(value).ok_or_else(|| {
+            watermelon_domain::DomainError::InvalidOption {
+                field: "quick_download.audio_format".to_string(),
+                reason: format!("unknown audio format `{value}`"),
+            }
+        })?;
     }
     settings.validate()
 }

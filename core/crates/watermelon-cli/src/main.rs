@@ -16,7 +16,7 @@ use watermelon_ipc::proto::{
     LogsTailRequest, NetworkProxyDto, NetworkProxyPatch, NetworkTestRequest, OutputRootGetRequest,
     OutputRootSetRequest, ProbeRunRequest, QuickDownloadRequest, Request, Response,
     SearchSourceDto, SettingsGetRequest, SettingsPatchRequest, SystemInfoRequest,
-    SystemSnapshotRequest, TaskListRequest, ToolsActivateRequest, ToolsCheckRequest,
+    SystemSnapshotRequest, TaskIdRequest, TaskListRequest, ToolsActivateRequest, ToolsCheckRequest,
     ToolsInstallRequest, ToolsListRequest, UpdateStatusRequest, UpdatesRunRequest,
 };
 
@@ -46,6 +46,26 @@ enum Command {
         job: String,
         #[arg(long, default_value_t = 200)]
         limit: u32,
+    },
+    /// Lists the newest tasks across every job.
+    TasksRecent {
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+    },
+    /// Pauses one task.
+    TaskPause {
+        #[arg(long)]
+        task: String,
+    },
+    /// Returns one task to the queue.
+    TaskResume {
+        #[arg(long)]
+        task: String,
+    },
+    /// Removes one task and its partial files.
+    TaskRemove {
+        #[arg(long)]
+        task: String,
     },
     /// Removes a job and its partial files.
     Remove {
@@ -109,7 +129,7 @@ enum Command {
         language: Option<String>,
         #[arg(long)]
         autostart: Option<bool>,
-        /// Caps the height of quick downloads.
+        /// Caps the height of a quick download.
         #[arg(long)]
         quick_cap: Option<bool>,
         /// Height cap applied while the cap is enabled.
@@ -118,6 +138,12 @@ enum Command {
         /// Removes paid promotion from quick downloads.
         #[arg(long)]
         quick_no_ads: Option<bool>,
+        /// Extracts the audio track instead of the video stream.
+        #[arg(long)]
+        quick_audio: Option<bool>,
+        /// Audio container used when the audio track is extracted.
+        #[arg(long)]
+        quick_audio_format: Option<String>,
     },
     /// Prints the current update status.
     UpdateCheck,
@@ -239,6 +265,44 @@ async fn run(arguments: Arguments) -> Result<(), String> {
                         offset: 0,
                         limit,
                     })),
+                },
+            )
+            .await?,
+        )?,
+        Command::TasksRecent { limit } => render(
+            call(
+                &client,
+                Request {
+                    kind: Some(request::Kind::TasksRecent(
+                        watermelon_ipc::proto::TaskRecentRequest { limit },
+                    )),
+                },
+            )
+            .await?,
+        )?,
+        Command::TaskPause { task } => render(
+            call(
+                &client,
+                Request {
+                    kind: Some(request::Kind::TasksPause(TaskIdRequest { task_id: task })),
+                },
+            )
+            .await?,
+        )?,
+        Command::TaskResume { task } => render(
+            call(
+                &client,
+                Request {
+                    kind: Some(request::Kind::TasksResume(TaskIdRequest { task_id: task })),
+                },
+            )
+            .await?,
+        )?,
+        Command::TaskRemove { task } => render(
+            call(
+                &client,
+                Request {
+                    kind: Some(request::Kind::TasksRemove(TaskIdRequest { task_id: task })),
                 },
             )
             .await?,
@@ -377,6 +441,8 @@ async fn run(arguments: Arguments) -> Result<(), String> {
             quick_cap,
             quick_height,
             quick_no_ads,
+            quick_audio,
+            quick_audio_format,
         } => {
             let patch = watermelon_ipc::proto::SettingsPatch {
                 autostart,
@@ -385,6 +451,8 @@ async fn run(arguments: Arguments) -> Result<(), String> {
                 quick_download_height_cap: quick_cap,
                 quick_download_height: quick_height,
                 quick_download_remove_ads: quick_no_ads,
+                quick_download_audio_only: quick_audio,
+                quick_download_audio_format: quick_audio_format,
                 ..Default::default()
             };
             render(
@@ -962,7 +1030,20 @@ fn render(response: Response) -> Result<(), String> {
         }
         Some(watermelon_ipc::proto::response::Kind::Tasks(list)) => {
             for task in list.tasks {
-                println!("{}  {:12}  {}", task.id, task.state, task.title);
+                let preview = if !task.preview_ready {
+                    "pending"
+                } else if task.thumbnail_path.is_empty() {
+                    "missing"
+                } else {
+                    "ready"
+                };
+                println!(
+                    "{}  {:12}  preview={}  entry={}  {}",
+                    task.id, task.state, preview, task.library_entry_id, task.title
+                );
+                if !task.primary_path.is_empty() {
+                    println!("  file {}", task.primary_path);
+                }
             }
             Ok(())
         }
@@ -991,6 +1072,14 @@ fn render(response: Response) -> Result<(), String> {
                 "quick_no_ads         {}",
                 settings.quick_download_remove_ads
             );
+            println!(
+                "quick_audio          {}",
+                settings.quick_download_audio_only
+            );
+            println!(
+                "quick_audio_format   {}",
+                settings.quick_download_audio_format
+            );
             if let Some(network) = &settings.network {
                 println!("cookie_mode          {}", network.cookie_mode);
                 println!("cookie_jar_id        {}", network.cookie_jar_id);
@@ -1011,10 +1100,12 @@ fn render(response: Response) -> Result<(), String> {
         Some(watermelon_ipc::proto::response::Kind::Cookies(list)) => {
             for jar in list.jars {
                 let marker = if jar.active { "*" } else { " " };
+                let usable = if jar.usable { "usable" } else { "unusable" };
                 println!(
-                    "{} {}  {} cookies  {} domains  {}  {}",
+                    "{} {}  {}  {} cookies  {} domains  {}  {}",
                     marker,
                     jar.id,
+                    usable,
                     jar.cookie_count,
                     jar.domains.len(),
                     jar.source,
