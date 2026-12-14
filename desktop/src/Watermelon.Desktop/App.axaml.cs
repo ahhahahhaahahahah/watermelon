@@ -122,21 +122,45 @@ public partial class App : Application, IDisposable
         _window.Activate();
     }
 
-    private void OnTrayQuit(object? sender, EventArgs e)
+    private async void OnTrayQuit(object? sender, EventArgs e)
     {
-        Quit();
+        await QuitAsync(stopCore: true);
     }
 
     private void OnShutdownRequested()
     {
-        Quit();
+        _ = QuitAsync(stopCore: false);
     }
 
-    private void Quit()
+    /// <summary>
+    /// Ends the application.
+    ///
+    /// Quitting stops the core as well: the core is a separate process, so
+    /// leaving it behind would keep the database and the pipe busy with no
+    /// window to serve. An update restart is the exception, because the core is
+    /// already closing for the installer and only the client has to leave.
+    /// </summary>
+    private async Task QuitAsync(bool stopCore)
     {
+        if (_quitting)
+        {
+            return;
+        }
+        _quitting = true;
+        try
+        {
+            if (stopCore && _main is not null)
+            {
+                await _main.ShutdownCoreAsync();
+            }
+        }
+        catch (Exception)
+        {
+            // A core that cannot be reached must not keep the window alive: the
+            // idle watchdog stops it once the client is gone.
+        }
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            _quitting = true;
             desktop.Shutdown();
         }
     }

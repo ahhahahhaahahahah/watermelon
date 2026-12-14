@@ -49,7 +49,7 @@
                                PointerReleased="OnPreviewReleased" />
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2"
-                                VerticalAlignment="Top">
+                                VerticalAlignment="Center">
                       <Border Classes="pill" Margin="0,0,4,0" VerticalAlignment="Center">
                         <TextBlock Text="{Binding StateLabel}" Classes="caption" />
                       </Border>
@@ -59,8 +59,9 @@
                               CommandParameter="{Binding}"
                               IsVisible="{Binding CanPause}"
                               ToolTip.Tip="{loc:Loc downloads.pause}">
-                        <Path Data="M4,3 L6,3 L6,13 L4,13 Z M9,3 L11,3 L11,13 L9,13 Z"
-                              Fill="{DynamicResource TextSecondary}" />
+                        <Path Width="16" Height="16" Stretch="None"
+                              Fill="{DynamicResource TextSecondary}"
+                              Data="M4,3 H6.5 V13 H4 Z M9.5,3 H12 V13 H9.5 Z" />
                       </Button>
 
                       <Button Classes="icon"
@@ -68,8 +69,9 @@
                               CommandParameter="{Binding}"
                               IsVisible="{Binding CanResume}"
                               ToolTip.Tip="{loc:Loc downloads.resume}">
-                        <Path Data="M4,3 L13,8 L4,13 Z"
-                              Fill="{DynamicResource TextSecondary}" />
+                        <Path Width="16" Height="16" Stretch="None"
+                              Fill="{DynamicResource TextSecondary}"
+                              Data="M5,3 L12,8 L5,13 Z" />
                       </Button>
 
                       <!-- The folder sits immediately left of the close button, so
@@ -79,19 +81,20 @@
                               CommandParameter="{Binding}"
                               IsVisible="{Binding CanReveal}"
                               ToolTip.Tip="{loc:Loc downloads.folder}">
-                        <Path Width="15" Height="15" Stretch="Uniform"
-                              Stroke="{DynamicResource TextSecondary}" StrokeThickness="1.6"
+                        <Path Width="16" Height="16" Stretch="None"
+                              Stroke="{DynamicResource TextSecondary}" StrokeThickness="1.4"
                               StrokeLineCap="Round" StrokeJoin="Round"
-                              Data="M2,5 L7,5 L9,7 L16,7 L16,15 L2,15 Z M2,5 L2,15" />
+                              Data="M2,3.5 H6.5 L8.5,5.5 H14 V13 H2 Z" />
                       </Button>
 
                       <Button Classes="icon"
                               Command="{Binding $parent[ItemsControl].((vm:DownloadsViewModel)DataContext).RemoveCommand}"
                               CommandParameter="{Binding}"
                               ToolTip.Tip="{Binding RemoveTip}">
-                        <Path Data="M3,3 L11,11 M11,3 L3,11"
-                              Stroke="{DynamicResource TextSecondary}" StrokeThickness="1.8"
-                              StrokeLineCap="Round" />
+                        <Path Width="16" Height="16" Stretch="None"
+                              Stroke="{DynamicResource TextSecondary}" StrokeThickness="1.6"
+                              StrokeLineCap="Round"
+                              Data="M4,4 L12,12 M12,4 L4,12" />
                       </Button>
                     </StackPanel>
                   </Grid>

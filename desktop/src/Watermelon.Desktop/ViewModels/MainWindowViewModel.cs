@@ -335,6 +335,19 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         ClearBanner();
     }
 
+    /// <summary>
+    /// Stops the core before the application exits.
+    ///
+    /// The lifetime is cancelled first so the reconnect loop cannot start a new
+    /// core while the old one is closing. The core pauses active jobs before it
+    /// exits, so a quit never loses a partial download.
+    /// </summary>
+    public async Task ShutdownCoreAsync()
+    {
+        _lifetime?.Cancel();
+        await _host.ShutdownAsync();
+    }
+
     public void Dispose()
     {
         _lifetime?.Cancel();

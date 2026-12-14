@@ -3,7 +3,7 @@
 //! Every client gets a task. A client that cannot keep up loses progress events
 //! first and is disconnected on overflow, then reconnects with a snapshot.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -59,10 +59,56 @@ impl Default for CoreEventBus {
     }
 }
 
+/// Counts live IPC clients.
+///
+/// The transport owns the count because it is the only place that knows when a
+/// pipe is accepted and when its task ends. The daemon uses the count to stop
+/// itself when nothing is connected and no work is running, so a desktop that
+/// crashes or is killed never leaves an orphan core holding the database.
+#[derive(Debug, Default)]
+pub struct ConnectionRegistry {
+    clients: AtomicUsize,
+}
+
+impl ConnectionRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records a client that connected.
+    pub fn enter(&self) {
+        self.clients.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Records a client that disconnected.
+    ///
+    /// The count saturates at zero: a double disconnect must not wrap the
+    /// counter into a huge value and hide a real client.
+    pub fn leave(&self) {
+        let mut current = self.clients.load(Ordering::SeqCst);
+        while current > 0 {
+            match self.clients.compare_exchange(
+                current,
+                current - 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return,
+                Err(value) => current = value,
+            }
+        }
+    }
+
+    pub fn count(&self) -> usize {
+        self.clients.load(Ordering::SeqCst)
+    }
+}
+
 pub struct IpcServer {
     pipe_name: String,
     handler: Arc<dyn RequestHandler>,
     bus: Arc<CoreEventBus>,
+    connections: Arc<ConnectionRegistry>,
     observer: ConnectionObserver,
 }
 
@@ -75,12 +121,14 @@ impl IpcServer {
         pipe_name: String,
         handler: Arc<dyn RequestHandler>,
         bus: Arc<CoreEventBus>,
+        connections: Arc<ConnectionRegistry>,
         observer: ConnectionObserver,
     ) -> Self {
         Self {
             pipe_name,
             handler,
             bus,
+            connections,
             observer,
         }
     }
@@ -107,11 +155,17 @@ impl IpcServer {
                         .create(&self.pipe_name)?;
                     let handler = self.handler.clone();
                     let bus = self.bus.clone();
+                    let connections = self.connections.clone();
                     let observer = self.observer.clone();
                     tokio::spawn(async move {
+                        // The count is raised before the observer runs, so a
+                        // watcher that reacts to the connection never sees a
+                        // client that is already gone.
+                        connections.enter();
                         observer(true);
                         let _ = serve_client(connected, handler, bus).await;
                         observer(false);
+                        connections.leave();
                     });
                 }
             }

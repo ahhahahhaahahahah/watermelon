@@ -106,9 +106,6 @@
                           Content="{loc:Loc add.no_ads}"
                           IsChecked="{Binding Parameters.RemoveAds}" />
           </Grid>
-          <CheckBox Content="{loc:Loc parameters.height_cap}"
-                    IsChecked="{Binding Parameters.HeightCap}"
-                    IsVisible="{Binding Parameters.ShowHeight}" />
           <StackPanel Spacing="6">
             <Button Classes="primary" HorizontalAlignment="Left"
                     Click="OnBrowseOutputRoot">

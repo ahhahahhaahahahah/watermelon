@@ -32,14 +32,20 @@ public sealed class CoreHost : IAsyncDisposable
         }
 
         var connected = await TryConnectAsync(cancellationToken).ConfigureAwait(false);
-        if (connected is null)
+        for (var attempt = 0; connected is null && attempt < 300; attempt++)
         {
-            StartDaemon();
-            for (var attempt = 0; attempt < 100 && connected is null; attempt++)
+            // The sidecar can exit without ever serving the pipe: another core
+            // may still hold the data directory while it shuts down. It is
+            // started again while the pipe stays silent, so a quick relaunch
+            // after a quit does not end in a missing core.
+            if (_daemon is null || _daemon.HasExited)
             {
-                await Task.Delay(100, cancellationToken).ConfigureAwait(false);
-                connected = await TryConnectAsync(cancellationToken).ConfigureAwait(false);
+                _daemon?.Dispose();
+                _daemon = null;
+                StartDaemon();
             }
+            await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+            connected = await TryConnectAsync(cancellationToken).ConfigureAwait(false);
         }
 
         _client = connected ?? throw new InvalidOperationException(
@@ -99,6 +105,65 @@ public sealed class CoreHost : IAsyncDisposable
     {
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         return Path.Combine(local, "Watermelon");
+    }
+
+    /// <summary>
+    /// Stops the core and waits until it releases the data directory.
+    ///
+    /// The request is the graceful path: the core pauses active jobs, closes
+    /// the database and exits. The process handle is waited on because a client
+    /// that starts again while the core still owns the database lock would
+    /// fail. A core that does not answer is terminated, so quitting the
+    /// application always leaves the machine in a clean state.
+    /// </summary>
+    public async Task ShutdownAsync(CancellationToken cancellationToken)
+    {
+        if (_client is not null)
+        {
+            try
+            {
+                await _client
+                    .CallAsync(Requests.Shutdown(pauseActive: true), cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // The core closes the pipe as soon as it accepts the request, so
+                // a missing response is expected. The process exit below is the
+                // real confirmation.
+            }
+            await _client.DisposeAsync().ConfigureAwait(false);
+            _client = null;
+        }
+
+        var daemon = _daemon;
+        _daemon = null;
+        if (daemon is null)
+        {
+            return;
+        }
+        using (daemon)
+        {
+            try
+            {
+                using var timeout =
+                    CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(TimeSpan.FromSeconds(30));
+                await daemon.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // A core that ignores the request must not keep the application
+                // alive: the exit is the contract, not the request.
+                try
+                {
+                    daemon.Kill(entireProcessTree: true);
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
     }
 
     public async ValueTask DisposeAsync()

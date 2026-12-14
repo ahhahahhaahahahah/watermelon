@@ -27,7 +27,7 @@ public sealed class Localizer : INotifyPropertyChanged
         ["add.audio"] = ("Audio only", "Только аудио"),
         ["add.no_ads"] = ("No ads", "Без рекламы"),
         ["parameters.title"] = ("Parameters", "Параметры"),
-        ["parameters.height_cap"] = ("Limit the height", "Ограничивать высоту"),
+        ["parameters.maximum"] = ("Maximum", "Максимальное"),
         ["parameters.output_folder"] = ("Output folder", "Папка вывода"),
         ["downloads.title"] = ("Downloads", "Загрузки"),
         ["downloads.show"] = ("Show downloads", "Показать загрузки"),

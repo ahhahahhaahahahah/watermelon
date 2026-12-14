@@ -17,7 +17,7 @@ pub mod proto {
 
 pub use framing::{read_frame, write_frame, FrameError, MAX_FRAME_BYTES};
 pub use pipe::pipe_name;
-pub use server::{ConnectionObserver, CoreEventBus, IpcServer, RequestHandler};
+pub use server::{ConnectionObserver, ConnectionRegistry, CoreEventBus, IpcServer, RequestHandler};
 
 /// Protocol version the core speaks.
 ///

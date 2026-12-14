@@ -3,12 +3,12 @@
 //! The UI never sees domain types. Every field is converted explicitly, so a
 //! domain change cannot silently alter the wire format.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use watermelon_domain::{
     AppSettings, Artifact, AudioFormat, CookieJar, CookieMode, CookieSettings, DownloadOptions,
     Job, JobManifest, JobProgress, Language, LibraryEntry, LibraryEntryId, MediaItem,
-    NamingTemplates, NetworkSettings, Profile, ProxyEndpoint, ProxyMode, ProxyScheme,
+    NamingTemplates, NetworkSettings, OutputRootId, Profile, ProxyEndpoint, ProxyMode, ProxyScheme,
     ProxySettings, Quality, Task, TaskProgress, ThemeMode, ToolchainRecord, UpdateStatus,
 };
 use watermelon_ipc::proto::{
@@ -204,14 +204,22 @@ pub fn job_progress_to_dto(progress: &JobProgress) -> JobProgressDto {
     }
 }
 
+/// Output folder of every known root, keyed by the root an artifact belongs to.
+///
+/// A library entry can hold artifacts from different folders: the output folder
+/// may change between downloads and an old record keeps the root it was written
+/// to. Resolving a path therefore needs the root of that artifact, not the root
+/// of the entry.
+pub type OutputRootPaths = HashMap<OutputRootId, std::path::PathBuf>;
+
 pub fn library_entry_to_dto(
     entry: &LibraryEntry,
-    absolute: Option<&std::path::Path>,
+    roots: Option<&OutputRootPaths>,
 ) -> LibraryEntryDto {
     let artifacts = entry
         .artifacts
         .iter()
-        .map(|artifact| artifact_to_dto(artifact, absolute))
+        .map(|artifact| artifact_to_dto(artifact, roots))
         .collect();
     LibraryEntryDto {
         id: entry.id.to_string(),
@@ -232,13 +240,14 @@ pub fn library_entry_to_dto(
     }
 }
 
-fn artifact_to_dto(artifact: &Artifact, absolute: Option<&std::path::Path>) -> ArtifactDto {
+fn artifact_to_dto(artifact: &Artifact, roots: Option<&OutputRootPaths>) -> ArtifactDto {
     ArtifactDto {
         id: artifact.id.to_string(),
         kind: artifact.kind.as_str().to_string(),
         relative_path: artifact.relative_path.as_str().to_string(),
         size_bytes: artifact.size_bytes,
-        absolute_path: absolute
+        absolute_path: roots
+            .and_then(|roots| roots.get(&artifact.root_id))
             .map(|root| {
                 root.join(artifact.relative_path.to_path_buf())
                     .to_string_lossy()

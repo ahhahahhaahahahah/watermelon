@@ -99,10 +99,10 @@ turns while a download is transferring.
 
 Pasting a link and pressing **Download** sends one request: the core probes the
 URL, creates a job and starts the preview attempts itself. **Parameters** opens
-the download defaults without a link: the height cap, the audio mode and format,
-sponsor removal and the output folder. Every choice is stored as soon as it
-changes, so the download button carries no options of its own. The folder is one
-button that opens the system picker, with the current path underneath.
+the download defaults without a link: the quality ceiling, the audio mode and
+format, sponsor removal and the output folder. Every choice is stored as soon as
+it changes, so the download button carries no options of its own. The folder is
+one button that opens the system picker, with the current path underneath.
 
 Downloads are rendered inside the add page, below the composer, under a single
 heading with a collapse control so a long history never pushes the composer out
@@ -116,6 +116,8 @@ Clicking the preview or the title opens the finished file. The folder button nex
 to the remove action reveals it in Explorer. Dragging the preview or the title
 hands the finished file to Explorer or another application. Open, reveal and drag
 are available only when the item is fully downloaded and recorded in the library.
+A file that was moved or deleted after the download is reported as missing: the
+card never opens an unrelated folder in its place.
 
 The composer stays centered while the page is empty and glides back to the middle
 when the last card or download disappears. Enter in the link field starts the
@@ -134,8 +136,10 @@ Closing the window hides it to the tray. Minimizing keeps the window on the
 taskbar. The window is never destroyed, so opening it from the tray always
 restores the same live window. A second launch never creates a second window or
 tray icon: it signals the running instance and that window comes to the front.
-Quitting from the tray ends the client; the core keeps working so a download is
-never interrupted by closing a window.
+Quitting from the tray stops the core as well, after pausing the active jobs, so
+no process keeps the database and the pipe busy with no window to serve. A core
+that loses its client without a shutdown request stops itself once nothing is
+connected and no job is running.
 
 ## Settings
 
@@ -155,7 +159,8 @@ theme never rewrites the cookie selection.
   found update is installed immediately.
 
 Download defaults live in the parameters card on the add page, not in settings:
-the height cap, the audio mode and format, sponsor removal and the output folder.
+the quality ceiling, the audio mode and format, sponsor removal and the output
+folder.
 The folder is a single choice made with the system picker. Every new job writes
 there, directly in the folder: the file name is the title and the source
 identifier, without a folder per channel or artist. Earlier folders stay
@@ -218,21 +223,21 @@ its playlist and index.
 
 ## Quality
 
-The parameters card stores the defaults every download uses. **Best** takes the
-best available stream; a height caps it and falls back to the best stream the
-item offers when nothing lower exists; **Audio only** extracts the track in the
-chosen container. **No ads** removes paid promotion segments with SponsorBlock.
-The height and format lists come from the core, so a new format or a second
-engine needs no client change. The parameters card is the only place these
-choices live: the download button sends one request and the core applies the
-stored set.
+The parameters card stores the defaults every download uses. **Maximum** takes
+the best available stream; a concrete height caps it and falls back to the best
+stream the item offers when nothing lower exists; **Audio only** extracts the
+track in the chosen container. **No ads** removes paid promotion segments with
+SponsorBlock. The height and format lists come from the core, so a new format or
+a second engine needs no client change. The parameters card is the only place
+these choices live: the download button sends one request and the core applies
+the stored set.
 
 ## Behavior
 
 - Closing the window keeps the core and active downloads running in the tray.
-- Quitting from the tray stops the client; the core keeps working so a download
-  is never interrupted by closing a window. Use `watermelon-cli shutdown` to
-  stop the core.
+- Quitting from the tray pauses the active jobs, stops the core and closes the
+  application, so nothing is left running in the background. `watermelon-cli
+  shutdown` stops the core on its own.
 - Pause keeps partial files so a task can resume; cancel removes staging. A
   pause requested while the engine is postprocessing is deferred until that pass
   ends, because a half-written intermediate file cannot be probed.

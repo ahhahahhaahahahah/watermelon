@@ -20,6 +20,7 @@ public sealed class CoreHostService : IAsyncDisposable
     private CoreConnection? _client;
     private CancellationTokenSource? _reconnect;
     private bool _disposed;
+    private bool _shuttingDown;
 
     public event Action<Event>? EventReceived;
 
@@ -45,6 +46,10 @@ public sealed class CoreHostService : IAsyncDisposable
         }
         catch (Exception)
         {
+            if (_shuttingDown)
+            {
+                throw;
+            }
             // The first connection can fail while the core is still starting.
             // The reconnect loop takes over so the shell recovers without a
             // restart.
@@ -73,6 +78,10 @@ public sealed class CoreHostService : IAsyncDisposable
         {
             if (value.ShuttingDown.ForUpdate)
             {
+                // The installer is about to replace the files. The core never
+                // comes back from this shutdown, so the reconnect loop must not
+                // start a second daemon while the first one is closing.
+                _shuttingDown = true;
                 ShutdownRequested?.Invoke();
                 return;
             }
@@ -85,6 +94,10 @@ public sealed class CoreHostService : IAsyncDisposable
     private void OnDisconnected(string reason)
     {
         ConnectionChanged?.Invoke(false);
+        if (_shuttingDown)
+        {
+            return;
+        }
         _ = ScheduleReconnectAsync();
     }
 
@@ -97,7 +110,7 @@ public sealed class CoreHostService : IAsyncDisposable
     /// </summary>
     private async Task ScheduleReconnectAsync()
     {
-        if (_disposed)
+        if (_disposed || _shuttingDown)
         {
             return;
         }
@@ -176,6 +189,25 @@ public sealed class CoreHostService : IAsyncDisposable
 
     private CoreConnection Client => _client
         ?? throw new InvalidOperationException("core is not connected");
+
+    /// <summary>
+    /// Stops the core and suppresses reconnection.
+    ///
+    /// Quitting is the one case where a lost connection is expected: the core
+    /// is going away on purpose. The flag is set before the request so a
+    /// disconnect event cannot start a second daemon while the first one is
+    /// still closing.
+    /// </summary>
+    public async Task ShutdownAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+        _shuttingDown = true;
+        _reconnect?.Cancel();
+        await _host.ShutdownAsync(CancellationToken.None).ConfigureAwait(false);
+    }
 
     public async ValueTask DisposeAsync()
     {

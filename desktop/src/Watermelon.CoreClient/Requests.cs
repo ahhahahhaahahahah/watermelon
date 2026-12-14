@@ -19,6 +19,12 @@ public static class Requests
         SystemInfo = new SystemInfoRequest(),
     };
 
+    /// <summary>Stops the core; active jobs are paused before it exits.</summary>
+    public static Request Shutdown(bool pauseActive) => new()
+    {
+        SystemShutdown = new SystemShutdownRequest { PauseActive = pauseActive },
+    };
+
     public static Request Probe(string url, DownloadOptionsDto options) => new()
     {
         ProbeRun = new ProbeRunRequest { Url = url, Options = options },

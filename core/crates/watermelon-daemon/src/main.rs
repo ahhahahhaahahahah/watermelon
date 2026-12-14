@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use clap::Parser;
 use tokio::sync::mpsc;
@@ -27,12 +28,12 @@ use watermelon_infrastructure::{
     paths, Database, JsonlLogger, KeyringSecretStore, NetworkState, ReqwestHttpClient, SqliteStore,
     StdFileSystem, SystemClock,
 };
-use watermelon_ipc::{pipe_name, CoreEventBus, IpcServer};
+use watermelon_ipc::{pipe_name, ConnectionRegistry, CoreEventBus, IpcServer};
 use watermelon_platform::{
     application_directory, installer_running, version_string, DpapiCookieVault, InstanceLock,
     TemporaryCookieFiles, WindowsProcessRunner,
 };
-use watermelon_ports::{LogEntry, LogLevel, Logger, SettingsStore};
+use watermelon_ports::{JobStore, LogEntry, LogLevel, Logger, SettingsStore};
 use watermelon_toolchain::{InstallProgress, ProgressSink, ToolchainManager};
 
 #[derive(Parser, Debug)]
@@ -116,6 +117,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
     let clock = Arc::new(SystemClock);
 
     let ipc_bus = Arc::new(CoreEventBus::new());
+    let connections = Arc::new(ConnectionRegistry::new());
     let progress = Arc::new(ProgressCache::new());
     let preview_cache = Arc::new(PreviewCache::new(data_dir.join("previews")));
     let domain_bus = Arc::new(DomainEventBus::new(
@@ -244,7 +246,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
         .field("pipe", name.clone()),
     );
 
-    let server = IpcServer::new(name, api, ipc_bus.clone(), {
+    let server = IpcServer::new(name, api, ipc_bus.clone(), connections.clone(), {
         let logger = logger.clone();
         std::sync::Arc::new(move |connected: bool| {
             logger.log(watermelon_ports::LogEntry::new(
@@ -262,6 +264,19 @@ async fn run(arguments: Arguments) -> Result<(), String> {
     let server_task = tokio::spawn(async move { server.run(server_cancel).await });
 
     let scheduler_task = tokio::spawn(async move { scheduler.run().await });
+
+    // A desktop that crashes or is killed never sends a shutdown request. The
+    // watchdog owns that case: it stops the core once nothing is connected and
+    // no job is running, so no orphan process keeps the database lock.
+    let watchdog = {
+        let connections = connections.clone();
+        let store = store.clone();
+        let cancel = cancel.clone();
+        let logger = logger.clone();
+        tokio::spawn(async move {
+            stop_when_idle(connections, store, cancel, logger).await;
+        })
+    };
 
     if !arguments.simulate {
         maintenance::spawn(cancel.clone(), updates.clone());
@@ -287,6 +302,9 @@ async fn run(arguments: Arguments) -> Result<(), String> {
 
     cancel.cancel();
     let _ = tokio::time::timeout(std::time::Duration::from_secs(20), scheduler_task).await;
+    // The watchdog observes the same cancellation and returns on its own; the
+    // timeout only guards against a task that cannot observe it.
+    let _ = tokio::time::timeout(Duration::from_secs(5), watchdog).await;
 
     // The installer must not start while the core still owns its files. The
     // coordinator hands it over right before the shutdown, and this is the
@@ -319,6 +337,60 @@ async fn run(arguments: Arguments) -> Result<(), String> {
     let _ = mpsc::channel::<()>(1);
 
     Ok(())
+}
+
+/// Stops the core when no client is connected and no job is running.
+///
+/// The desktop stops the core explicitly when the user quits. This loop covers
+/// the other exits: a crash, a kill from Task Manager or a client that died
+/// during the handshake. Without it the daemon would stay alive with no one to
+/// serve, holding the database lock and the named pipe.
+///
+/// The startup grace covers the moment between process start and the first
+/// client handshake. The idle grace makes sure a short disconnect during a
+/// reconnect does not stop a core that is about to be used again.
+async fn stop_when_idle(
+    connections: Arc<ConnectionRegistry>,
+    store: Arc<SqliteStore>,
+    cancel: CancellationToken,
+    logger: Arc<JsonlLogger>,
+) {
+    const TICK: Duration = Duration::from_secs(15);
+    const STARTUP_GRACE: Duration = Duration::from_secs(60);
+    const IDLE_GRACE: Duration = Duration::from_secs(60);
+
+    let started = Instant::now();
+    let mut idle_since: Option<Instant> = None;
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = tokio::time::sleep(TICK) => {}
+        }
+        if started.elapsed() < STARTUP_GRACE {
+            idle_since = None;
+            continue;
+        }
+        let busy = match store.list_jobs(1000).await {
+            Ok(jobs) => jobs.iter().any(|job| job.state.is_active()),
+            // A store that cannot answer must not stop a core that may still
+            // be serving work.
+            Err(_) => true,
+        };
+        if busy || connections.count() > 0 {
+            idle_since = None;
+            continue;
+        }
+        let since = *idle_since.get_or_insert_with(Instant::now);
+        if since.elapsed() >= IDLE_GRACE {
+            logger.log(LogEntry::new(
+                LogLevel::Info,
+                "daemon",
+                "core stopped after idle",
+            ));
+            cancel.cancel();
+            return;
+        }
+    }
 }
 
 /// Prints one machine readable progress line for the installer.

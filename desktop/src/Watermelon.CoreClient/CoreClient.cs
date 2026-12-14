@@ -15,7 +15,7 @@ namespace Watermelon.CoreClient;
 public sealed class CoreConnection : IAsyncDisposable
 {
     private const uint ProtocolMajor = 1;
-    private const uint ProtocolMinor = 4;
+    private const uint ProtocolMinor = 5;
     private const int MaxFrameBytes = 64 * 1024 * 1024;
 
     private readonly NamedPipeClientStream _pipe;
@@ -25,6 +25,7 @@ public sealed class CoreConnection : IAsyncDisposable
     private readonly CancellationTokenSource _shutdown = new();
     private ulong _nextRequest;
     private Task? _reader;
+    private bool _disposed;
 
     private CoreConnection(NamedPipeClientStream pipe)
     {
@@ -168,8 +169,20 @@ public sealed class CoreConnection : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Closes the pipe once.
+    ///
+    /// A connection can be released by a shutdown request and again by its
+    /// owner, so disposal is idempotent: the second call does nothing instead of
+    /// touching a disposed token source.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
+        if (_disposed)
+        {
+            return;
+        }
+        _disposed = true;
         _shutdown.Cancel();
         if (_reader is not null)
         {

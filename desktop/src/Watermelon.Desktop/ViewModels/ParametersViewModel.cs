@@ -3,6 +3,7 @@ using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Watermelon.CoreClient;
+using Watermelon.Desktop.Localization;
 using Watermelon.Desktop.Services;
 using Watermelon.Ipc.V1;
 
@@ -11,7 +12,7 @@ namespace Watermelon.Desktop.ViewModels;
 /// <summary>
 /// Download parameters.
 ///
-/// The card owns the defaults every download uses: the height cap, the audio
+/// The card owns the defaults every download uses: the height ceiling, the audio
 /// mode and format, sponsor removal and the output folder. Every control writes
 /// its value to the core immediately, so the next download starts with the
 /// current choice without a save button and the core stays the only source of
@@ -24,11 +25,16 @@ public sealed partial class ParametersViewModel : ViewModelBase, IDisposable
     private readonly SettingsWriter _writer;
     private bool _applying;
 
-    [ObservableProperty]
-    private bool _isOpen;
+    /// <summary>
+    /// Value of the list entry that keeps the best stream.
+    ///
+    /// A concrete height is stored as its number, so the sentinel can never
+    /// collide with a height.
+    /// </summary>
+    private const string MaximumValue = "best";
 
     [ObservableProperty]
-    private bool _heightCap;
+    private bool _isOpen;
 
     [ObservableProperty]
     private SettingOption? _selectedHeight;
@@ -54,7 +60,10 @@ public sealed partial class ParametersViewModel : ViewModelBase, IDisposable
         _writer = new SettingsWriter(host, Apply, SetError, ReloadAsync);
     }
 
-    /// <summary>Heights the core accepts, highest first.</summary>
+    /// <summary>
+    /// Quality choices: the maximum entry followed by the heights the core
+    /// accepts, highest first.
+    /// </summary>
     public ObservableCollection<SettingOption> Heights { get; } = new();
 
     /// <summary>Audio formats the core accepts, in display order.</summary>
@@ -69,10 +78,9 @@ public sealed partial class ParametersViewModel : ViewModelBase, IDisposable
         _applying = true;
         try
         {
-            HeightCap = settings.QuickDownloadHeightCap;
             AudioOnly = settings.QuickDownloadAudioOnly;
             RemoveAds = settings.QuickDownloadRemoveAds;
-            SelectHeight(settings.QuickDownloadHeight);
+            SelectHeight(settings.QuickDownloadHeightCap ? settings.QuickDownloadHeight : 0);
             SelectAudioFormat(settings.QuickDownloadAudioFormat);
         }
         finally
@@ -113,24 +121,29 @@ public sealed partial class ParametersViewModel : ViewModelBase, IDisposable
                     ? catalog.DefaultAudioFormat
                     : AudioFormats.FirstOrDefault() ?? string.Empty;
             }
-            var heights = catalog.VideoHeights
+            var options = new List<SettingOption>
+            {
+                new(MaximumValue, Localizer.Instance["parameters.maximum"]),
+            };
+            options.AddRange(catalog.VideoHeights
                 .Where(height => height > 0)
                 .Select(height => new SettingOption(
                     height.ToString(CultureInfo.InvariantCulture),
-                    $"{height}p"))
-                .ToList();
-            if (!heights
+                    $"{height}p")));
+            if (!options
                 .Select(option => option.Value)
                 .SequenceEqual(Heights.Select(option => option.Value)))
             {
-                var current = SelectedHeight?.Value;
+                var current = SelectedHeight?.Value ?? MaximumValue;
                 Heights.Clear();
-                foreach (var option in heights)
+                foreach (var option in options)
                 {
                     Heights.Add(option);
                 }
+                // The list always carries the maximum entry, so the fallback is
+                // the first choice rather than an empty selection.
                 SelectedHeight = Heights.FirstOrDefault(option => option.Value == current)
-                    ?? Heights.FirstOrDefault();
+                    ?? Heights[0];
             }
         }
         finally
@@ -181,15 +194,6 @@ public sealed partial class ParametersViewModel : ViewModelBase, IDisposable
         _ = _writer.SaveAsync(new SettingsPatch { QuickDownloadAudioFormat = value });
     }
 
-    partial void OnHeightCapChanged(bool value)
-    {
-        if (_applying)
-        {
-            return;
-        }
-        _ = _writer.SaveAsync(new SettingsPatch { QuickDownloadHeightCap = value });
-    }
-
     partial void OnRemoveAdsChanged(bool value)
     {
         if (_applying)
@@ -199,15 +203,35 @@ public sealed partial class ParametersViewModel : ViewModelBase, IDisposable
         _ = _writer.SaveAsync(new SettingsPatch { QuickDownloadRemoveAds = value });
     }
 
+    /// <summary>
+    /// Stores one quality choice.
+    ///
+    /// The list is one control, but the core keeps two fields: whether the
+    /// height is capped and which height is the ceiling. The maximum entry
+    /// clears the cap and leaves the stored height alone, so switching back to
+    /// a concrete height restores the previous choice. A concrete height sends
+    /// both fields in one patch, so the stored pair is never half updated.
+    /// </summary>
     partial void OnSelectedHeightChanged(SettingOption? value)
     {
-        if (_applying
-            || value is null
-            || !uint.TryParse(value.Value, out var height))
+        if (_applying || value is null)
         {
             return;
         }
-        _ = _writer.SaveAsync(new SettingsPatch { QuickDownloadHeight = height });
+        if (value.Value == MaximumValue)
+        {
+            _ = _writer.SaveAsync(new SettingsPatch { QuickDownloadHeightCap = false });
+            return;
+        }
+        if (!uint.TryParse(value.Value, out var height))
+        {
+            return;
+        }
+        _ = _writer.SaveAsync(new SettingsPatch
+        {
+            QuickDownloadHeightCap = true,
+            QuickDownloadHeight = height,
+        });
     }
 
     [RelayCommand]
@@ -242,6 +266,11 @@ public sealed partial class ParametersViewModel : ViewModelBase, IDisposable
 
     public override void RefreshLocalization()
     {
+        var maximum = Heights.FirstOrDefault(option => option.Value == MaximumValue);
+        if (maximum is not null)
+        {
+            maximum.Label = Localizer.Instance["parameters.maximum"];
+        }
         if (Heights.Count > 0)
         {
             SelectedHeight ??= Heights[0];
@@ -249,10 +278,17 @@ public sealed partial class ParametersViewModel : ViewModelBase, IDisposable
         base.RefreshLocalization();
     }
 
+    /// <summary>
+    /// Selects the maximum entry or a concrete height.
+    ///
+    /// A zero height means the download keeps the best stream the source
+    /// offers, which the list shows as the maximum entry.
+    /// </summary>
     private void SelectHeight(uint height)
     {
         if (height == 0)
         {
+            SelectedHeight = Heights.FirstOrDefault(option => option.Value == MaximumValue);
             return;
         }
         var value = height.ToString(CultureInfo.InvariantCulture);

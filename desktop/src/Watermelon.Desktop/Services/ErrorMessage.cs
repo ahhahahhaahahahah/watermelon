@@ -63,6 +63,7 @@ public static class ErrorMessage
             "output_root.missing" or "library.root_missing" => "error.output.missing",
             "output_root.invalid" => "error.output.invalid",
             "library.not_found" => "error.library.missing",
+            "library.file_missing" => "error.file.missing",
             "library.no_artifact" or "shell.failed" or "shell.outside_root" => "error.file.missing",
             "logs.open_failed" => "error.logs.open",
             "logs.error" => "error.request.failed",

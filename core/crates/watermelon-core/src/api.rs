@@ -168,12 +168,7 @@ impl ApiService {
         entry: &watermelon_domain::LibraryEntry,
         roots: &HashMap<OutputRootId, std::path::PathBuf>,
     ) -> LibraryEntryDto {
-        let root = entry
-            .artifacts
-            .first()
-            .and_then(|artifact| roots.get(&artifact.root_id))
-            .map(|path| path.as_path());
-        mapping::library_entry_to_dto(entry, root)
+        mapping::library_entry_to_dto(entry, Some(roots))
     }
 
     async fn jobs_with_progress(&self, jobs: Vec<Job>) -> Vec<JobDto> {
@@ -911,6 +906,15 @@ impl ApiService {
             return Self::error("library.root_missing", "output root is not configured");
         };
         let path = root.join(primary.relative_path.to_path_buf());
+        // Explorer opens the Desktop when a reveal target does not exist, which
+        // looks like the wrong folder. A missing file is reported instead, so
+        // the card never sends the user to a folder that has no download.
+        if !path.exists() {
+            return Self::error(
+                "library.file_missing",
+                "the downloaded file no longer exists",
+            );
+        }
         let result = if reveal {
             self.context.shell.reveal(&path)
         } else {
