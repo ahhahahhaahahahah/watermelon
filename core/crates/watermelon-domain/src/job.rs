@@ -74,6 +74,14 @@ impl JobSource {
                         reason: "source has no host".to_string(),
                     });
                 }
+                // Credentials in a source URL would be stored in the library and
+                // echoed by the engine on failure. The application never needs
+                // them: authentication is handled by a cookie jar.
+                if !parsed.username().is_empty() || parsed.password().is_some() {
+                    return Err(DomainError::InvalidSourceUrl {
+                        reason: "credentials in the source URL are not supported".to_string(),
+                    });
+                }
                 Ok(())
             }
             Self::Search { query, limit } => {
@@ -170,5 +178,48 @@ impl Job {
             updated_at: now,
             error: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plain_https_url_is_accepted() {
+        let source = JobSource::Url {
+            url: "https://example.com/watch?v=1".to_string(),
+        };
+        assert!(source.validate().is_ok());
+    }
+
+    #[test]
+    fn a_url_with_credentials_is_rejected() {
+        let source = JobSource::Url {
+            url: "https://user:secret@example.com/watch?v=1".to_string(),
+        };
+        assert!(source.validate().is_err());
+    }
+
+    #[test]
+    fn a_non_http_scheme_is_rejected() {
+        let source = JobSource::Url {
+            url: "file:///C:/video.mp4".to_string(),
+        };
+        assert!(source.validate().is_err());
+    }
+
+    #[test]
+    fn search_bounds_are_enforced() {
+        let empty = JobSource::Search {
+            query: "  ".to_string(),
+            limit: 10,
+        };
+        let too_many = JobSource::Search {
+            query: "cats".to_string(),
+            limit: MAX_SEARCH_LIMIT + 1,
+        };
+        assert!(empty.validate().is_err());
+        assert!(too_many.validate().is_err());
     }
 }

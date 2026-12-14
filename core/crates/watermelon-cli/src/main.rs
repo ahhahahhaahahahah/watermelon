@@ -196,7 +196,7 @@ enum Command {
         /// Proxy URL, for example `socks5h://user:password@127.0.0.1:1080`.
         #[arg(long, default_value = "")]
         proxy: String,
-        /// Disables the proxy and clears the stored password.
+        /// Disables the proxy.
         #[arg(long)]
         disable: bool,
         /// Bypass host suffixes, separated by commas.

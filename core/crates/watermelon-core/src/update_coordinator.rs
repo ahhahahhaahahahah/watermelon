@@ -139,6 +139,7 @@ impl UpdateCoordinator {
                                 write_restart_marker(&self.context.data_dir, &release.version)
                             {
                                 self.fail_application(failure).await;
+                                return self.status().await;
                             } else {
                                 // The installer is started by the daemon entry
                                 // point after every resource is released.
@@ -152,11 +153,17 @@ impl UpdateCoordinator {
                                 return self.status().await;
                             }
                         }
-                        Err(failure) => self.fail_application(failure).await,
+                        Err(failure) => {
+                            self.fail_application(failure).await;
+                            return self.status().await;
+                        }
                     }
                 }
             }
-            Err(failure) => self.fail_application(failure).await,
+            Err(failure) => {
+                self.fail_application(failure).await;
+                return self.status().await;
+            }
         }
 
         // No restart is pending, so the toolchain can be updated in place.

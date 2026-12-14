@@ -214,7 +214,10 @@ impl UpdateService {
         let directory = self.data_dir.join("updates");
         std::fs::create_dir_all(&directory)
             .map_err(|error| UpdateFailure::new("updates.storage", error.to_string()))?;
-        let target = directory.join(format!("Watermelon-{}.exe", manifest.version));
+        // The local name is fixed. A version string from the manifest must never
+        // become a path component: a signed but malformed manifest could
+        // otherwise write outside the updates directory.
+        let target = directory.join("Watermelon-Setup.exe");
 
         self.http
             .download_to_file(&manifest.url, &target, MAX_INSTALLER_BYTES, progress)

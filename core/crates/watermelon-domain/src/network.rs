@@ -109,11 +109,14 @@ impl ProxyEndpoint {
                 "an IPv6 literal must be wrapped in brackets",
             ));
         }
-        if !host.starts_with('[')
-            && !host.chars().all(|character| {
-                character.is_ascii_alphanumeric() || matches!(character, '-' | '.' | '_')
-            })
-        {
+        if host.starts_with('[') {
+            let inner = host.trim_start_matches('[').trim_end_matches(']');
+            if inner.parse::<std::net::Ipv6Addr>().is_err() {
+                return Err(invalid("network.proxy.host", "the IPv6 literal is invalid"));
+            }
+        } else if !host.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '.' | '_')
+        }) {
             return Err(invalid(
                 "network.proxy.host",
                 "host contains unsupported characters",
@@ -368,17 +371,53 @@ impl NetworkSettings {
         }
         Ok(())
     }
-
-    /// Clears the selected jar. Used when the jar it points at is removed.
-    pub fn clear_cookie_jar(&mut self) {
-        self.cookies.mode = CookieMode::Disabled;
-        self.cookies.jar_id = None;
-    }
 }
 
 fn invalid(field: &str, reason: &str) -> DomainError {
     DomainError::InvalidOption {
         field: field.to_string(),
         reason: reason.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn endpoint(host: &str) -> ProxyEndpoint {
+        ProxyEndpoint {
+            scheme: ProxyScheme::Http,
+            host: host.to_string(),
+            port: 8080,
+            username: None,
+            has_password: false,
+        }
+    }
+
+    #[test]
+    fn an_ipv6_literal_is_parsed_before_it_is_accepted() {
+        assert!(endpoint("[::1]").validate().is_ok());
+        assert!(endpoint("[not-an-address]").validate().is_err());
+        assert!(endpoint("[::1").validate().is_err());
+    }
+
+    #[test]
+    fn a_proxy_url_keeps_the_password_out_of_the_endpoint() {
+        let (endpoint, password) =
+            ProxyEndpoint::from_url("socks5h://user:p%40ss@127.0.0.1:1080").expect("url");
+        assert_eq!(endpoint.scheme, ProxyScheme::Socks5h);
+        assert_eq!(endpoint.username.as_deref(), Some("user"));
+        assert_eq!(password.as_deref(), Some("p@ss"));
+        assert!(endpoint.has_password);
+    }
+
+    #[test]
+    fn a_bypass_entry_must_be_a_bare_host() {
+        let settings = ProxySettings {
+            mode: ProxyMode::Disabled,
+            endpoint: None,
+            bypass: vec!["example.com/path".to_string()],
+        };
+        assert!(settings.validate().is_err());
     }
 }

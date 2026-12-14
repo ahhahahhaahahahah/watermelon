@@ -18,6 +18,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Build
         run: cargo build --release
+      - name: Test
+        run: cargo test --workspace
       - name: Release configuration
         run: cargo run --release --manifest-path core/xtask/Cargo.toml -- verify-config
       - name: Architecture
@@ -32,6 +34,8 @@ jobs:
           dotnet-version: 10.0.x
       - name: Build
         run: dotnet build desktop/Watermelon.sln -c Release
+      - name: Test
+        run: dotnet test desktop/Watermelon.sln -c Release --no-build
 
   secrets:
     runs-on: windows-latest

@@ -73,3 +73,56 @@ where
         .await
         .map_err(|error| FrameError::Io(error.to_string()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::{frame, Request};
+
+    #[tokio::test]
+    async fn a_frame_roundtrips() {
+        let (mut writer, mut reader) = tokio::io::duplex(1024);
+        let frame = Frame {
+            request_id: 7,
+            kind: Some(frame::Kind::Request(Request { kind: None })),
+        };
+        write_frame(&mut writer, &frame).await.expect("write");
+        let decoded = read_frame(&mut reader).await.expect("read");
+        assert_eq!(decoded.request_id, 7);
+        assert!(matches!(decoded.kind, Some(frame::Kind::Request(_))));
+    }
+
+    #[tokio::test]
+    async fn an_empty_frame_is_rejected() {
+        let (mut writer, mut reader) = tokio::io::duplex(16);
+        tokio::io::AsyncWriteExt::write_all(&mut writer, &0u32.to_le_bytes())
+            .await
+            .expect("write");
+        assert!(matches!(
+            read_frame(&mut reader).await,
+            Err(FrameError::Decode(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_frame_above_the_limit_is_rejected_before_reading_the_body() {
+        let (mut writer, mut reader) = tokio::io::duplex(16);
+        tokio::io::AsyncWriteExt::write_all(&mut writer, &(MAX_FRAME_BYTES + 1).to_le_bytes())
+            .await
+            .expect("write");
+        assert!(matches!(
+            read_frame(&mut reader).await,
+            Err(FrameError::TooLarge)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_closed_pipe_is_reported_as_closed() {
+        let (writer, mut reader) = tokio::io::duplex(16);
+        drop(writer);
+        assert!(matches!(
+            read_frame(&mut reader).await,
+            Err(FrameError::Closed)
+        ));
+    }
+}

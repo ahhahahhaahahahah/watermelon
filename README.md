@@ -21,6 +21,13 @@ cargo build --release
 dotnet build desktop/Watermelon.sln -c Release
 ```
 
+Tests use the real store, filesystem and IPC framing:
+
+```powershell
+cargo test --workspace
+dotnet test desktop/Watermelon.sln -c Release
+```
+
 The daemon binary is `target/release/watermelon-daemon.exe`, the command line
 client is `target/release/watermelon-cli.exe`. The desktop application starts
 the daemon as a sidecar and connects over the named pipe.

@@ -38,6 +38,28 @@ if (Test-GitHubRelease -Gh $gh -Tag $tag) {
     throw "release $tag already exists; bump the workspace version before publishing"
 }
 
+# The tag must point at the commit the installer was built from. A tag created
+# by `gh release create` without a target lands on the remote branch head, which
+# is the previous release when the current commit was not pushed yet.
+$commitResult = Invoke-NativeOutput -FilePath 'git' -Arguments @('rev-parse', 'HEAD')
+if ($commitResult.ExitCode -ne 0) {
+    throw 'cannot read the current commit'
+}
+$commit = (($commitResult.Output | Out-String).Trim())
+$remoteResult = Invoke-NativeOutput -FilePath 'git' -Arguments @('ls-remote', '--heads', 'origin', 'main')
+if ($remoteResult.ExitCode -ne 0) {
+    throw 'cannot read origin/main'
+}
+$remoteLine = (($remoteResult.Output | Out-String).Trim())
+$remoteCommit = ($remoteLine -split "\s+")[0]
+if ($remoteCommit -ne $commit) {
+    throw "origin/main is $remoteCommit but the release commit is $commit; push main before publishing"
+}
+$localTag = Invoke-NativeOutput -FilePath 'git' -Arguments @('rev-parse', '--verify', '--quiet', "refs/tags/$tag")
+if ($localTag.ExitCode -eq 0) {
+    throw "local tag $tag already exists; delete it before publishing"
+}
+
 if (-not $SkipBuild) {
     & (Join-Path $PSScriptRoot 'build.ps1') -Version $Version
 }
@@ -76,7 +98,8 @@ if ($LASTEXITCODE -ne 0) { throw 'manifest signing failed' }
 
 $create = Invoke-GitHubCommand -Gh $gh -CommandArguments @(
     'release', 'create', $tag, $installer, $manifestPath, "$manifestPath.sig",
-    '--title', "Watermelon $Version", '--notes-file', $notesPath, '--latest'
+    '--title', "Watermelon $Version", '--notes-file', $notesPath, '--latest',
+    '--target', $commit
 ) -IncludeError
 if ($create.ExitCode -ne 0) { throw "release creation failed: $($create.Output)" }
 

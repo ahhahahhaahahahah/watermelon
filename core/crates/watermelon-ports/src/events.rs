@@ -70,30 +70,6 @@ pub enum CoreEvent {
     },
 }
 
-impl CoreEvent {
-    /// Progress events are dropped first when a client cannot keep up.
-    pub fn is_progress(&self) -> bool {
-        matches!(
-            self,
-            CoreEvent::TaskProgress(_)
-                | CoreEvent::JobProgress(_)
-                | CoreEvent::Probe(ProbeEvent::Progress { .. })
-                | CoreEvent::Probe(ProbeEvent::Item { .. })
-        )
-    }
-
-    pub fn job_id(&self) -> Option<JobId> {
-        match self {
-            CoreEvent::JobChanged(job) => Some(job.id),
-            CoreEvent::TaskChanged(task) => Some(task.job_id),
-            CoreEvent::TaskProgress(progress) => Some(progress.job_id),
-            CoreEvent::JobProgress(progress) => Some(progress.job_id),
-            CoreEvent::JobRemoved(job_id) => Some(*job_id),
-            _ => None,
-        }
-    }
-}
-
 pub trait EventBus: Send + Sync {
     fn publish(&self, event: CoreEvent);
 }

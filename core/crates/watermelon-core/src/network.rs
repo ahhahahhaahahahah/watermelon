@@ -41,6 +41,10 @@ pub enum ProxyPasswordUpdate {
 pub struct NetworkService {
     settings_cache: Arc<RwLock<AppSettings>>,
     settings_store: Arc<dyn SettingsStore>,
+    /// Serializes read-modify-write passes over the stored settings. The
+    /// settings page and the cookie operations both change the same document,
+    /// so they must not save a stale snapshot over each other.
+    settings_write: Arc<Mutex<()>>,
     secrets: Arc<dyn SecretStore>,
     vault: Arc<dyn CookieVault>,
     cookies: Arc<dyn CookieStore>,
@@ -66,6 +70,7 @@ impl NetworkService {
     pub fn new(
         settings_cache: Arc<RwLock<AppSettings>>,
         settings_store: Arc<dyn SettingsStore>,
+        settings_write: Arc<Mutex<()>>,
         secrets: Arc<dyn SecretStore>,
         vault: Arc<dyn CookieVault>,
         cookies: Arc<dyn CookieStore>,
@@ -77,6 +82,7 @@ impl NetworkService {
         Self {
             settings_cache,
             settings_store,
+            settings_write,
             secrets,
             vault,
             cookies,
@@ -505,6 +511,7 @@ impl NetworkService {
     /// jar wins because the list is ordered by collection time.
     pub async fn prune(&self) -> Result<CookieRepair, String> {
         let _guard = self.collection.lock().await;
+        let _settings_guard = self.settings_write.lock().await;
         let settings = self
             .settings_store
             .load()
@@ -613,6 +620,7 @@ impl NetworkService {
     /// The mode is left untouched: only an explicit switch change disables it.
     pub async fn delete(&self, id: CookieJarId) -> Result<(), String> {
         let _guard = self.collection.lock().await;
+        let _settings_guard = self.settings_write.lock().await;
         self.remove_locked(id).await?;
         let mut settings = self
             .settings_store
@@ -625,7 +633,17 @@ impl NetworkService {
                 .list()
                 .await
                 .map_err(|error| error.to_string())?;
-            settings.network.cookies.jar_id = remaining.first().map(|jar| jar.id);
+            // A row without encrypted contents cannot be materialized. Selecting
+            // it would make the next download fall back to no cookies without
+            // saying why, so the first usable jar wins.
+            let mut replacement = None;
+            for jar in remaining {
+                if self.usable(jar.id).await {
+                    replacement = Some(jar.id);
+                    break;
+                }
+            }
+            settings.network.cookies.jar_id = replacement;
             self.settings_store
                 .save(&settings)
                 .await
@@ -650,6 +668,7 @@ impl NetworkService {
     }
 
     async fn select_jar(&self, id: CookieJarId) -> Result<(), String> {
+        let _guard = self.settings_write.lock().await;
         let mut settings = self
             .settings_store
             .load()

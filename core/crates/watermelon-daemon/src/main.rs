@@ -9,7 +9,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clap::Parser;
-use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use watermelon_application::Finalizer;
 use watermelon_core::{
@@ -21,7 +20,7 @@ use watermelon_core::{
     services, EngineRegistry, NetworkService, ProbeService, ProgressCache, Scheduler,
     UpdateCoordinator,
 };
-use watermelon_domain::EngineId;
+use watermelon_domain::{EngineId, JobState};
 use watermelon_engine_fake::FakeEngine;
 use watermelon_engine_ytdlp::YtDlpEngine;
 use watermelon_infrastructure::{
@@ -101,6 +100,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
     // the proxy configuration from it and rebuilds itself when it changes.
     let initial_settings = store.load().await.map_err(|error| error.to_string())?;
     let settings_cache = Arc::new(tokio::sync::RwLock::new(initial_settings));
+    let settings_write = Arc::new(tokio::sync::Mutex::new(()));
     let secrets = Arc::new(KeyringSecretStore::new());
     let cookie_vault = Arc::new(DpapiCookieVault::new(
         data_dir.join("network").join("cookies"),
@@ -128,8 +128,11 @@ async fn run(arguments: Arguments) -> Result<(), String> {
 
     let mut engines = EngineRegistry::new();
     engines.register(Arc::new(YtDlpEngine::new()));
-    engines.register(Arc::new(FakeEngine::new()));
+    // The simulation engine writes placeholder files. It must never be a
+    // fallback for a real download: without a toolchain the core has to report
+    // that the tools are missing, not produce a fake artifact.
     if arguments.simulate {
+        engines.register(Arc::new(FakeEngine::new()));
         engines.set_default(EngineId::new("fake"));
     }
     let engines = Arc::new(engines);
@@ -152,6 +155,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
     let network = Arc::new(NetworkService::new(
         settings_cache.clone(),
         store.clone(),
+        settings_write.clone(),
         secrets.clone(),
         cookie_vault,
         store.clone(),
@@ -176,6 +180,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
         os: version_string(),
         settings: store.clone(),
         settings_cache,
+        settings_write,
         fs,
         http: http.clone(),
         process: process.clone(),
@@ -334,7 +339,6 @@ async fn run(arguments: Arguments) -> Result<(), String> {
         "daemon",
         "core stopped",
     ));
-    let _ = mpsc::channel::<()>(1);
 
     Ok(())
 }
@@ -361,6 +365,7 @@ async fn stop_when_idle(
 
     let started = Instant::now();
     let mut idle_since: Option<Instant> = None;
+    let mut store_errors = 0u32;
     loop {
         tokio::select! {
             _ = cancel.cancelled() => return,
@@ -371,10 +376,17 @@ async fn stop_when_idle(
             continue;
         }
         let busy = match store.list_jobs(1000).await {
-            Ok(jobs) => jobs.iter().any(|job| job.state.is_active()),
+            Ok(jobs) => {
+                store_errors = 0;
+                jobs.iter().any(|job| job_keeps_core_alive(job.state))
+            }
             // A store that cannot answer must not stop a core that may still
-            // be serving work.
-            Err(_) => true,
+            // be serving work. The first few failures are treated as busy; a
+            // store that stays broken must not keep the process alive forever.
+            Err(_) => {
+                store_errors += 1;
+                store_errors < 5
+            }
         };
         if busy || connections.count() > 0 {
             idle_since = None;
@@ -391,6 +403,15 @@ async fn stop_when_idle(
             return;
         }
     }
+}
+
+/// True when a job still needs the core to stay alive.
+///
+/// A paused or interrupted job has no running process: the user resumes it
+/// explicitly. Keeping the core alive for such a job would make a quit from the
+/// tray wait for a job that is not going to move.
+fn job_keeps_core_alive(state: JobState) -> bool {
+    matches!(state, JobState::Queued | JobState::Running)
 }
 
 /// Prints one machine readable progress line for the installer.
@@ -413,4 +434,18 @@ fn print_install_progress(progress: InstallProgress) {
         InstallProgress::Completed { set_id } => ("completed", set_id, 0, 0),
     };
     println!("WM_TOOLCHAIN|{stage}|{component}|{downloaded}|{total}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_moving_jobs_keep_the_core_alive() {
+        assert!(job_keeps_core_alive(JobState::Queued));
+        assert!(job_keeps_core_alive(JobState::Running));
+        assert!(!job_keeps_core_alive(JobState::Paused));
+        assert!(!job_keeps_core_alive(JobState::Interrupted));
+        assert!(!job_keeps_core_alive(JobState::Completed));
+    }
 }

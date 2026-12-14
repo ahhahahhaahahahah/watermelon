@@ -155,10 +155,10 @@ public sealed partial class TaskRow : ObservableObject
     public void SetLibrary(string entryId, string primaryPath)
     {
         LibraryEntryId = entryId;
-        if (!string.IsNullOrEmpty(primaryPath))
-        {
-            PrimaryPath = primaryPath;
-        }
+        // An entry without a resolved path must clear the previous one. Keeping
+        // a stale path would let the card open a file that belongs to another
+        // download.
+        PrimaryPath = primaryPath;
         NotifyComputed();
     }
 

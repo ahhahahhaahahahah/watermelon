@@ -116,6 +116,34 @@ pub struct IpcServer {
 /// how the host logs or meters connections.
 pub type ConnectionObserver = Arc<dyn Fn(bool) + Send + Sync>;
 
+/// Owns the connection count for one client task.
+///
+/// A guard releases the count and the observer on every exit path, including a
+/// panic in the request handler. Without it a panicking task would leave the
+/// counter above zero and the idle watchdog would never stop the core.
+struct ConnectionGuard {
+    connections: Arc<ConnectionRegistry>,
+    observer: ConnectionObserver,
+}
+
+impl ConnectionGuard {
+    fn new(connections: Arc<ConnectionRegistry>, observer: ConnectionObserver) -> Self {
+        connections.enter();
+        observer(true);
+        Self {
+            connections,
+            observer,
+        }
+    }
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        (self.observer)(false);
+        self.connections.leave();
+    }
+}
+
 impl IpcServer {
     pub fn new(
         pipe_name: String,
@@ -160,12 +188,10 @@ impl IpcServer {
                     tokio::spawn(async move {
                         // The count is raised before the observer runs, so a
                         // watcher that reacts to the connection never sees a
-                        // client that is already gone.
-                        connections.enter();
-                        observer(true);
+                        // client that is already gone. The guard releases it on
+                        // every exit path.
+                        let _guard = ConnectionGuard::new(connections, observer);
                         let _ = serve_client(connected, handler, bus).await;
-                        observer(false);
-                        connections.leave();
                     });
                 }
             }
@@ -307,5 +333,34 @@ pub fn error_response(code: &str, message: &str, trace_id: &str) -> Response {
             trace_id: trace_id.to_string(),
             parameters: Vec::new(),
         })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_client_count_saturates_at_zero() {
+        let registry = ConnectionRegistry::new();
+        registry.enter();
+        registry.enter();
+        assert_eq!(registry.count(), 2);
+        registry.leave();
+        registry.leave();
+        registry.leave();
+        assert_eq!(registry.count(), 0);
+    }
+
+    #[test]
+    fn the_event_bus_assigns_a_monotonic_sequence() {
+        let bus = CoreEventBus::new();
+        let first = bus.publish(Event { seq: 0, kind: None });
+        let second = bus.publish(Event { seq: 0, kind: None });
+        assert_eq!(first, 1);
+        assert_eq!(second, 2);
+        // `current_sequence` is the next number to assign, not the last one.
+        // A client that saw sequence 2 compares `2 + 1 < 3` and does not resync.
+        assert_eq!(bus.current_sequence(), 3);
     }
 }

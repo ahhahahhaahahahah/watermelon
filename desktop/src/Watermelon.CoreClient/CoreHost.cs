@@ -64,8 +64,13 @@ public sealed class CoreHost : IAsyncDisposable
             await _client.DisposeAsync().ConfigureAwait(false);
             _client = null;
         }
-        _daemon?.Dispose();
-        _daemon = null;
+        // Keep the handle of a core that is still running. Disposing it would
+        // lose the only reference the quit path has for waiting on the process.
+        if (_daemon is { HasExited: true })
+        {
+            _daemon.Dispose();
+            _daemon = null;
+        }
         return await ConnectAsync(cancellationToken).ConfigureAwait(false);
     }
 

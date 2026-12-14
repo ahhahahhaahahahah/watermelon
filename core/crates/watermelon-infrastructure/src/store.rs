@@ -164,6 +164,44 @@ fn state_placeholders(count: usize, offset: usize) -> String {
         .join(",")
 }
 
+/// Writes task rows inside an existing transaction.
+///
+/// The insert and the job cursor advance share one transaction, so a crash can
+/// never leave the cursor behind the rows it describes.
+fn insert_task_rows(
+    transaction: &rusqlite::Transaction<'_>,
+    tasks: &[Task],
+) -> Result<(), StoreError> {
+    for task in tasks {
+        transaction
+            .execute(
+                "INSERT INTO tasks (id, job_id, idx, source_id, url, playlist_url, playlist_index, title, uploader, host, state, attempts, error_code, error_message, created_at, updated_at, started_at, finished_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+                params![
+                    task.id.to_string(),
+                    task.job_id.to_string(),
+                    task.index as i64,
+                    task.source_id,
+                    task.url,
+                    task.playlist_url,
+                    task.playlist_index.map(|value| value as i64),
+                    task.title,
+                    task.uploader,
+                    task.host,
+                    task.state.as_str(),
+                    task.attempts as i64,
+                    task.error.as_ref().map(|error| error.code.clone()),
+                    task.error.as_ref().map(|error| error.message.clone()),
+                    task.created_at.to_rfc3339(),
+                    task.updated_at.to_rfc3339(),
+                    task.started_at.map(|value| value.to_rfc3339()),
+                    task.finished_at.map(|value| value.to_rfc3339()),
+                ],
+            )
+            .map_err(db_error)?;
+    }
+    Ok(())
+}
+
 pub struct SqliteStore {
     db: Arc<Database>,
 }
@@ -278,17 +316,6 @@ impl JobStore for SqliteStore {
         deserialize(&text).map(Some)
     }
 
-    async fn set_manifest_progress(&self, id: JobId, materialized: u32) -> Result<(), StoreError> {
-        let connection = self.db.lock()?;
-        connection
-            .execute(
-                "UPDATE jobs SET materialized_count = ?2 WHERE id = ?1",
-                params![id.to_string(), materialized as i64],
-            )
-            .map_err(db_error)?;
-        Ok(())
-    }
-
     async fn jobs_for_materialization(&self) -> Result<Vec<MaterializationCursor>, StoreError> {
         let connection = self.db.lock()?;
         let mut statement = connection
@@ -361,33 +388,28 @@ impl TaskStore for SqliteStore {
         }
         let mut connection = self.db.lock()?;
         let transaction = connection.transaction().map_err(db_error)?;
-        for task in tasks {
-            transaction
-                .execute(
-                    "INSERT INTO tasks (id, job_id, idx, source_id, url, playlist_url, playlist_index, title, uploader, host, state, attempts, error_code, error_message, created_at, updated_at, started_at, finished_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
-                    params![
-                        task.id.to_string(),
-                        task.job_id.to_string(),
-                        task.index as i64,
-                        task.source_id,
-                        task.url,
-                        task.playlist_url,
-                        task.playlist_index.map(|value| value as i64),
-                        task.title,
-                        task.uploader,
-                        task.host,
-                        task.state.as_str(),
-                        task.attempts as i64,
-                        task.error.as_ref().map(|error| error.code.clone()),
-                        task.error.as_ref().map(|error| error.message.clone()),
-                        task.created_at.to_rfc3339(),
-                        task.updated_at.to_rfc3339(),
-                        task.started_at.map(|value| value.to_rfc3339()),
-                        task.finished_at.map(|value| value.to_rfc3339()),
-                    ],
-                )
-                .map_err(db_error)?;
+        insert_task_rows(&transaction, tasks)?;
+        transaction.commit().map_err(db_error)
+    }
+
+    async fn insert_tasks_with_progress(
+        &self,
+        job: JobId,
+        tasks: &[Task],
+        materialized: u32,
+    ) -> Result<(), StoreError> {
+        if tasks.is_empty() {
+            return Ok(());
         }
+        let mut connection = self.db.lock()?;
+        let transaction = connection.transaction().map_err(db_error)?;
+        insert_task_rows(&transaction, tasks)?;
+        transaction
+            .execute(
+                "UPDATE jobs SET materialized_count = ?2 WHERE id = ?1",
+                params![job.to_string(), materialized as i64],
+            )
+            .map_err(db_error)?;
         transaction.commit().map_err(db_error)
     }
 
@@ -506,7 +528,7 @@ impl TaskStore for SqliteStore {
         let transaction = connection.transaction().map_err(db_error)?;
         let tasks = transaction
             .execute(
-                "UPDATE tasks SET state = 'interrupted' WHERE state IN ('running','finalizing')",
+                "UPDATE tasks SET state = 'interrupted' WHERE state IN ('running','finalizing','canceling')",
                 [],
             )
             .map_err(db_error)?;
@@ -518,17 +540,6 @@ impl TaskStore for SqliteStore {
             .map_err(db_error)?;
         transaction.commit().map_err(db_error)?;
         Ok(tasks as u64)
-    }
-
-    async fn delete_tasks(&self, job: JobId) -> Result<(), StoreError> {
-        let connection = self.db.lock()?;
-        connection
-            .execute(
-                "DELETE FROM tasks WHERE job_id = ?1",
-                params![job.to_string()],
-            )
-            .map_err(db_error)?;
-        Ok(())
     }
 
     async fn count_in_states(&self, job: JobId, states: &[TaskState]) -> Result<u64, StoreError> {
@@ -1077,16 +1088,24 @@ impl OutputRootStore for SqliteStore {
 impl ToolchainStore for SqliteStore {
     async fn active(&self) -> Result<Option<ToolchainRecord>, StoreError> {
         let connection = self.db.lock()?;
-        let raw: Option<String> = connection
+        let row: Option<(String, i64, String)> = connection
             .query_row(
-                "SELECT manifest_json FROM toolchain_sets WHERE active = 1 ORDER BY installed_at DESC LIMIT 1",
+                "SELECT manifest_json, active, health FROM toolchain_sets WHERE active = 1 ORDER BY installed_at DESC LIMIT 1",
                 [],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
             .map_err(db_error)?;
-        match raw {
-            Some(raw) => deserialize(&raw).map(Some),
+        match row {
+            Some((raw, active, health)) => {
+                let mut record: ToolchainRecord = deserialize(&raw)?;
+                // The columns are the authority for the mutable state. The JSON
+                // document is a snapshot written at install time and would
+                // otherwise report the health and the active flag from then.
+                record.active = active != 0;
+                record.health = health;
+                Ok(Some(record))
+            }
             None => Ok(None),
         }
     }
@@ -1094,18 +1113,28 @@ impl ToolchainStore for SqliteStore {
     async fn list(&self) -> Result<Vec<ToolchainRecord>, StoreError> {
         let connection = self.db.lock()?;
         let mut statement = connection
-            .prepare("SELECT manifest_json FROM toolchain_sets ORDER BY installed_at DESC")
+            .prepare(
+                "SELECT manifest_json, active, health FROM toolchain_sets ORDER BY installed_at DESC",
+            )
             .map_err(db_error)?;
         let rows = statement
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
             .map_err(db_error)?;
         let mut records = Vec::new();
         for row in rows {
-            let raw = row.map_err(db_error)?;
+            let (raw, active, health) = row.map_err(db_error)?;
             // A record written by an older build may not match the current
             // shape. Skipping it keeps the remaining sets usable; the row can
             // still be removed by its set id.
-            if let Ok(record) = deserialize::<ToolchainRecord>(&raw) {
+            if let Ok(mut record) = deserialize::<ToolchainRecord>(&raw) {
+                record.active = active != 0;
+                record.health = health;
                 records.push(record);
             }
         }
@@ -1296,4 +1325,418 @@ impl FinalizeStore for SqliteStore {
 /// Exposes the connection for diagnostics that need direct counts.
 pub fn database_of(store: &SqliteStore) -> &Arc<Database> {
     &store.db
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    use chrono::Utc;
+    use watermelon_domain::{MediaItem, ThemeMode, ToolchainComponentRecord};
+    use watermelon_ports::{
+        FinalizeMove, FinalizePlan, FinalizeStore, JobStore, LibraryStore, OutputRootStore,
+        SettingsStore, TaskStore, ToolchainStore,
+    };
+
+    fn temp_dir() -> PathBuf {
+        let path = std::env::temp_dir().join(format!("watermelon-store-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&path).expect("temp dir");
+        path
+    }
+
+    fn store() -> (PathBuf, Arc<Database>, SqliteStore) {
+        let directory = temp_dir();
+        let database = Arc::new(Database::open(&directory.join("test.db")).expect("database"));
+        (directory, database.clone(), SqliteStore::new(database))
+    }
+
+    fn item(index: u32) -> MediaItem {
+        MediaItem {
+            index,
+            source_id: format!("source-{index}"),
+            url: format!("https://example.com/{index}"),
+            playlist_url: None,
+            playlist_index: None,
+            title: format!("Item {index}"),
+            uploader: Some("Uploader".to_string()),
+            duration_seconds: Some(60),
+            thumbnail_url: None,
+            already_downloaded: false,
+            video_heights: vec![1080],
+        }
+    }
+
+    fn job() -> (Job, JobManifest) {
+        let manifest = JobManifest {
+            total: 1,
+            items: vec![item(0)],
+            truncated: false,
+        };
+        let job = Job::new(
+            JobSource::Url {
+                url: "https://example.com/v".to_string(),
+            },
+            EngineId::new("fake"),
+            None,
+            None,
+            None,
+            "Example".to_string(),
+            DownloadOptions::default(),
+            NamingTemplates::default(),
+            manifest.total,
+            Utc::now(),
+        );
+        (job, manifest)
+    }
+
+    fn task(job_id: JobId, index: u32) -> Task {
+        Task {
+            id: TaskId::new(),
+            job_id,
+            index,
+            source_id: format!("source-{index}"),
+            url: "https://example.com/video".to_string(),
+            playlist_url: None,
+            playlist_index: None,
+            title: format!("Task {index}"),
+            uploader: Some("Uploader".to_string()),
+            host: "example.com".to_string(),
+            state: TaskState::Pending,
+            attempts: 0,
+            error: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            started_at: None,
+            finished_at: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn jobs_and_manifests_survive_a_roundtrip() {
+        let (directory, database, store) = store();
+        let (job, manifest) = job();
+        store.insert_job(&job, &manifest).await.expect("insert");
+        let loaded = store.get_job(job.id).await.expect("get").expect("job");
+        assert_eq!(loaded.title, "Example");
+        assert_eq!(loaded.source, job.source);
+        let loaded_manifest = store
+            .load_manifest(job.id)
+            .await
+            .expect("manifest")
+            .expect("manifest row");
+        assert_eq!(loaded_manifest.total, 1);
+        assert_eq!(loaded_manifest.items[0].title, "Item 0");
+        assert_eq!(store.list_jobs(10).await.expect("list").len(), 1);
+
+        store.delete_job(job.id).await.expect("delete");
+        assert!(store.get_job(job.id).await.expect("get").is_none());
+        drop(store);
+        drop(database);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[tokio::test]
+    async fn a_running_task_is_recovered_as_interrupted() {
+        let (directory, database, store) = store();
+        let (job, manifest) = job();
+        store.insert_job(&job, &manifest).await.expect("job");
+        let task = task(job.id, 0);
+        store
+            .insert_tasks(std::slice::from_ref(&task))
+            .await
+            .expect("task");
+        assert_eq!(store.pending_tasks().await.expect("pending").len(), 1);
+
+        let mut running = task.clone();
+        running.state = TaskState::Running;
+        store.update_task(&running).await.expect("update");
+        assert_eq!(store.reset_interrupted().await.expect("reset"), 1);
+        let loaded = store.get_task(task.id).await.expect("get").expect("task");
+        assert_eq!(loaded.state, TaskState::Interrupted);
+        assert_eq!(
+            store
+                .count_in_states(job.id, &[TaskState::Interrupted])
+                .await
+                .expect("count"),
+            1
+        );
+        assert_eq!(
+            store.list_tasks(job.id, 0, 10).await.expect("list").len(),
+            1
+        );
+
+        store.delete_task(task.id).await.expect("delete");
+        assert!(store.get_task(task.id).await.expect("get").is_none());
+        drop(store);
+        drop(database);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[tokio::test]
+    async fn materializing_a_batch_advances_the_cursor() {
+        let (directory, database, store) = store();
+        let (job, manifest) = job();
+        store.insert_job(&job, &manifest).await.expect("job");
+        let tasks = vec![task(job.id, 0), task(job.id, 1)];
+        store
+            .insert_tasks_with_progress(job.id, &tasks, 2)
+            .await
+            .expect("materialize");
+        let stored = store.get_job(job.id).await.expect("get").expect("job");
+        assert_eq!(stored.materialized_count, 2);
+        assert_eq!(
+            store.list_tasks(job.id, 0, 10).await.expect("tasks").len(),
+            2
+        );
+        drop(store);
+        drop(database);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[tokio::test]
+    async fn a_canceling_task_is_recovered_as_interrupted() {
+        let (directory, database, store) = store();
+        let (job, manifest) = job();
+        store.insert_job(&job, &manifest).await.expect("job");
+        let mut canceling = task(job.id, 0);
+        canceling.state = TaskState::Canceling;
+        store
+            .insert_tasks(std::slice::from_ref(&canceling))
+            .await
+            .expect("task");
+        assert_eq!(store.reset_interrupted().await.expect("reset"), 1);
+        let loaded = store
+            .get_task(canceling.id)
+            .await
+            .expect("get")
+            .expect("task");
+        assert_eq!(loaded.state, TaskState::Interrupted);
+        drop(store);
+        drop(database);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[tokio::test]
+    async fn settings_and_output_roots_roundtrip() {
+        let (directory, database, store) = store();
+        let settings = AppSettings {
+            theme: ThemeMode::Dark,
+            quick_download: watermelon_domain::QuickDownloadSettings {
+                height: 720,
+                ..Default::default()
+            },
+            ..AppSettings::default()
+        };
+        store.save(&settings).await.expect("save");
+        let loaded = store.load().await.expect("load");
+        assert_eq!(loaded.theme, ThemeMode::Dark);
+        assert_eq!(loaded.quick_download.height, 720);
+
+        let root = OutputRoot {
+            id: OutputRootId::new(),
+            path: PathBuf::from("C:\\out"),
+            created_at: Utc::now(),
+        };
+        OutputRootStore::upsert(&store, &root)
+            .await
+            .expect("upsert");
+        assert_eq!(
+            OutputRootStore::get(&store, root.id)
+                .await
+                .expect("get")
+                .expect("root")
+                .path,
+            root.path
+        );
+        assert_eq!(OutputRootStore::list(&store).await.expect("list").len(), 1);
+        drop(store);
+        drop(database);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[tokio::test]
+    async fn library_entries_are_searchable_and_removable() {
+        let (directory, database, store) = store();
+        let (job, manifest) = job();
+        store.insert_job(&job, &manifest).await.expect("job");
+        let task = task(job.id, 0);
+        store
+            .insert_tasks(std::slice::from_ref(&task))
+            .await
+            .expect("task");
+
+        let entry_id = LibraryEntryId::new();
+        let entry = LibraryEntry {
+            id: entry_id,
+            task_id: task.id,
+            source_url: "https://example.com/v".to_string(),
+            source_key: "fake:source-0".to_string(),
+            engine_id: EngineId::new("fake"),
+            title: "Hello world".to_string(),
+            uploader: Some("Uploader".to_string()),
+            duration_seconds: Some(60),
+            thumbnail: None,
+            created_at: Utc::now(),
+            artifacts: vec![Artifact {
+                id: watermelon_domain::ArtifactId::new(),
+                library_entry_id: entry_id,
+                task_id: task.id,
+                root_id: OutputRootId::new(),
+                kind: ArtifactKind::Video,
+                relative_path: SafeRelativePath::new("video.mp4").expect("path"),
+                size_bytes: 4,
+                created_at: Utc::now(),
+            }],
+        };
+        store.insert_entry(&entry).await.expect("entry");
+
+        let found = store.search("hello", 0, 10).await.expect("search");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, entry_id);
+        assert_eq!(
+            store
+                .sizes_for_tasks(&[task.id])
+                .await
+                .expect("sizes")
+                .get(&task.id),
+            Some(&4)
+        );
+        assert_eq!(
+            store
+                .entries_for_tasks(&[task.id])
+                .await
+                .expect("entries")
+                .len(),
+            1
+        );
+
+        LibraryStore::delete(&store, entry_id)
+            .await
+            .expect("delete");
+        assert!(LibraryStore::get(&store, entry_id)
+            .await
+            .expect("get")
+            .is_none());
+        drop(store);
+        drop(database);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[tokio::test]
+    async fn toolchains_and_finalize_plans_roundtrip() {
+        let (directory, database, store) = store();
+        let record = ToolchainRecord {
+            set_id: "set-1".to_string(),
+            manifest_json: "{}".to_string(),
+            installed_at: Utc::now(),
+            active: true,
+            health: "healthy".to_string(),
+            components: vec![ToolchainComponentRecord {
+                component_id: "python".to_string(),
+                version: "3.13".to_string(),
+                path: "C:\\tool".to_string(),
+                license: "PSF".to_string(),
+                source_url: "https://python.org".to_string(),
+            }],
+        };
+        ToolchainStore::insert(&store, &record)
+            .await
+            .expect("insert");
+        store.activate("set-1").await.expect("activate");
+        assert_eq!(
+            store.active().await.expect("active").expect("set").set_id,
+            "set-1"
+        );
+        store
+            .update_health("set-1", "broken")
+            .await
+            .expect("health");
+        assert_eq!(
+            ToolchainStore::list(&store).await.expect("list")[0].health,
+            "broken"
+        );
+
+        // A second set proves that activation moves the flag instead of leaving
+        // both records marked active in their stored snapshots.
+        let second = ToolchainRecord {
+            set_id: "set-2".to_string(),
+            manifest_json: "{}".to_string(),
+            installed_at: Utc::now(),
+            active: false,
+            health: "healthy".to_string(),
+            components: Vec::new(),
+        };
+        ToolchainStore::insert(&store, &second)
+            .await
+            .expect("second");
+        store.activate("set-2").await.expect("activate second");
+        let listed = ToolchainStore::list(&store).await.expect("list");
+        assert_eq!(listed.len(), 2);
+        assert!(
+            listed
+                .iter()
+                .find(|record| record.set_id == "set-2")
+                .unwrap()
+                .active
+        );
+        assert!(
+            !listed
+                .iter()
+                .find(|record| record.set_id == "set-1")
+                .unwrap()
+                .active
+        );
+        assert_eq!(
+            store.active().await.expect("active").expect("set").set_id,
+            "set-2"
+        );
+
+        assert!(store.referenced_set_ids().await.expect("refs").is_empty());
+        store.remove("set-1").await.expect("remove");
+        store.remove("set-2").await.expect("remove");
+        assert!(store.active().await.expect("active").is_none());
+
+        let task_id = TaskId::new();
+        let entry = LibraryEntry {
+            id: LibraryEntryId::new(),
+            task_id,
+            source_url: "https://example.com".to_string(),
+            source_key: "fake:source".to_string(),
+            engine_id: EngineId::new("fake"),
+            title: "Plan".to_string(),
+            uploader: None,
+            duration_seconds: None,
+            thumbnail: None,
+            created_at: Utc::now(),
+            artifacts: Vec::new(),
+        };
+        let plan = FinalizePlan {
+            task_id,
+            entry,
+            moves: vec![FinalizeMove {
+                source: PathBuf::from("a"),
+                target: PathBuf::from("b"),
+                moved: false,
+            }],
+        };
+        store.save_plan(&plan).await.expect("plan");
+        let loaded = store.load_plan(task_id).await.expect("load").expect("plan");
+        assert_eq!(loaded.moves.len(), 1);
+        store.mark_move_done(task_id, "b").await.expect("move");
+        assert!(
+            store
+                .load_plan(task_id)
+                .await
+                .expect("load")
+                .expect("plan")
+                .moves[0]
+                .moved
+        );
+        store.delete_plan(task_id).await.expect("delete plan");
+        assert!(store.load_plan(task_id).await.expect("load").is_none());
+        drop(store);
+        drop(database);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
 }

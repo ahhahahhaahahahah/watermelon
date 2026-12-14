@@ -18,6 +18,9 @@ pub mod services;
 pub mod update_coordinator;
 pub mod updates;
 
+#[cfg(test)]
+mod finalizer_tests;
+
 pub use api::ApiService;
 pub use context::{CoreContext, EngineContextError};
 pub use engine_registry::EngineRegistry;

@@ -20,6 +20,14 @@ namespace Watermelon.Desktop.ViewModels;
 public sealed partial class DownloadsViewModel : ViewModelBase
 {
     private readonly CoreHostService _host;
+    /// <summary>
+    /// Finished files of the current session, keyed by task id.
+    ///
+    /// A task change carries no library data. Without this map a progress tick
+    /// would replace a card that already knows its file with a copy that does
+    /// not, and the open and reveal actions would disappear.
+    /// </summary>
+    private readonly Dictionary<string, (string EntryId, string Path)> _library = new(StringComparer.Ordinal);
     private int _loadVersion;
 
     [ObservableProperty]
@@ -33,6 +41,18 @@ public sealed partial class DownloadsViewModel : ViewModelBase
     public ObservableCollection<TaskRow> Tasks { get; } = new();
 
     public bool HasTasks => Tasks.Any(task => task.PreviewReady);
+
+    /// <summary>
+    /// Applies the task list carried by a snapshot.
+    ///
+    /// A reconnect requests a fresh snapshot, but the core only pushes events
+    /// for changes. Without this step the cards would keep the state from before
+    /// the connection was lost.
+    /// </summary>
+    public void ApplySnapshot(IEnumerable<TaskDto> tasks)
+    {
+        Reconcile(tasks);
+    }
 
     /// <summary>True while at least one task is transferring data.</summary>
     public bool IsDownloading => Tasks.Any(task => task.State == "running");
@@ -98,6 +118,11 @@ public sealed partial class DownloadsViewModel : ViewModelBase
         {
             Tasks.Add(row);
         }
+        var seen = ordered.Select(task => task.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var id in _library.Keys.Where(id => !seen.Contains(id)).ToList())
+        {
+            _library.Remove(id);
+        }
         NotifyTasksChanged();
     }
 
@@ -149,6 +174,7 @@ public sealed partial class DownloadsViewModel : ViewModelBase
         }
         Error = string.Empty;
         Tasks.Remove(task);
+        _library.Remove(task.Id);
         NotifyTasksChanged();
         try
         {
@@ -219,9 +245,24 @@ public sealed partial class DownloadsViewModel : ViewModelBase
             var siblings = Tasks.Count(task => task.JobId == dto.JobId);
             var first = Tasks.FirstOrDefault(task => task.JobId == dto.JobId);
             var index = first is null ? 0 : Tasks.IndexOf(first) + siblings;
-            Tasks.Insert(index, new TaskRow(dto));
+            row = new TaskRow(dto);
+            Tasks.Insert(index, row);
         }
+        RestoreLibrary(row);
         NotifyTasksChanged();
+    }
+
+    /// <summary>Puts back the file data a task change does not carry.</summary>
+    private void RestoreLibrary(TaskRow row)
+    {
+        if (!string.IsNullOrEmpty(row.LibraryEntryId))
+        {
+            return;
+        }
+        if (_library.TryGetValue(row.Id, out var entry))
+        {
+            row.SetLibrary(entry.EntryId, entry.Path);
+        }
     }
 
     private void ApplyProgress(TaskProgressDto? progress)
@@ -260,15 +301,17 @@ public sealed partial class DownloadsViewModel : ViewModelBase
                 return;
             }
             var dto = response.LibraryEntry;
+            var primary = dto.Artifacts
+                .FirstOrDefault(artifact => artifact.Kind is "video" or "audio")
+                ?? dto.Artifacts.FirstOrDefault();
+            var path = primary?.AbsolutePath ?? string.Empty;
+            _library[dto.TaskId] = (dto.Id, path);
             var row = Tasks.FirstOrDefault(task => task.Id == dto.TaskId);
             if (row is null)
             {
                 return;
             }
-            var primary = dto.Artifacts
-                .FirstOrDefault(artifact => artifact.Kind is "video" or "audio")
-                ?? dto.Artifacts.FirstOrDefault();
-            row.SetLibrary(dto.Id, primary?.AbsolutePath ?? string.Empty);
+            row.SetLibrary(dto.Id, path);
             NotifyTasksChanged();
         }
         catch (Exception error)
@@ -285,11 +328,16 @@ public sealed partial class DownloadsViewModel : ViewModelBase
             return;
         }
         Tasks.Remove(row);
+        _library.Remove(id);
         NotifyTasksChanged();
     }
 
     private void RemoveJob(string jobId)
     {
+        foreach (var task in Tasks.Where(task => task.JobId == jobId))
+        {
+            _library.Remove(task.Id);
+        }
         for (var index = Tasks.Count - 1; index >= 0; index--)
         {
             if (Tasks[index].JobId == jobId)

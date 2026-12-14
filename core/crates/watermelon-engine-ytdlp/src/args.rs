@@ -233,3 +233,44 @@ pub fn download_args(context: &EngineContext, request: &DownloadRequest) -> Vec<
 
     args
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use watermelon_domain::Quality;
+
+    #[test]
+    fn a_concrete_height_is_a_ceiling_with_a_fallback() {
+        let options = DownloadOptions {
+            quality: Quality::Height(720),
+            ..DownloadOptions::default()
+        };
+        assert_eq!(
+            format_selector(&options),
+            "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b"
+        );
+    }
+
+    #[test]
+    fn audio_asks_for_the_best_audio_stream() {
+        let options = DownloadOptions {
+            quality: Quality::Audio,
+            ..DownloadOptions::default()
+        };
+        assert_eq!(format_selector(&options), "bestaudio/b");
+    }
+
+    #[test]
+    fn the_best_quality_asks_for_video_and_audio() {
+        assert_eq!(format_selector(&DownloadOptions::default()), "bv*+ba/b");
+    }
+
+    #[test]
+    fn a_search_becomes_a_ytsearch_expression() {
+        let source = JobSource::Search {
+            query: "cats".to_string(),
+            limit: 5,
+        };
+        assert_eq!(source_target(&source), "ytsearch5:cats");
+    }
+}

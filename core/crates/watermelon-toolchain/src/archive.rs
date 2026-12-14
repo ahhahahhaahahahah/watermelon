@@ -15,6 +15,31 @@ const MAX_ENTRIES: usize = 200_000;
 const MAX_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const COPY_BUFFER: usize = 64 * 1024;
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_absolute_entry_is_rejected() {
+        assert!(safe_relative(r"C:\Windows\system32").is_err());
+        assert!(safe_relative("/etc/passwd").is_err());
+    }
+
+    #[test]
+    fn a_parent_traversal_entry_is_rejected() {
+        assert!(safe_relative("../evil").is_err());
+        assert!(safe_relative("a/../../evil").is_err());
+    }
+
+    #[test]
+    fn a_plain_entry_is_accepted() {
+        assert_eq!(
+            safe_relative("python-3.13/python.exe").expect("path"),
+            PathBuf::from("python-3.13").join("python.exe")
+        );
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ArchiveError {
     #[error("archive entry has an unsafe path: {0}")]
@@ -69,7 +94,7 @@ fn strip_prefix_root(relative: PathBuf, prefix: Option<&str>) -> Option<PathBuf>
     safe_relative(rest).ok()
 }
 
-fn write_entry<R: Read>(mut reader: R, target: &Path) -> Result<u64, ArchiveError> {
+fn write_entry<R: Read>(mut reader: R, target: &Path, limit: u64) -> Result<u64, ArchiveError> {
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(|error| ArchiveError::Io(error.to_string()))?;
     }
@@ -84,20 +109,18 @@ fn write_entry<R: Read>(mut reader: R, target: &Path) -> Result<u64, ArchiveErro
         if read == 0 {
             break;
         }
+        // The limit is checked against the bytes actually produced, not the
+        // size a header declares. A malformed archive cannot fill the disk by
+        // lying about an entry size.
+        if written.saturating_add(read as u64) > limit {
+            return Err(ArchiveError::TooLarge);
+        }
         output
             .write_all(&buffer[..read])
             .map_err(|error| ArchiveError::Io(error.to_string()))?;
         written += read as u64;
     }
     Ok(written)
-}
-
-fn account(total: &mut u64, size: u64) -> Result<(), ArchiveError> {
-    *total = total.saturating_add(size);
-    if *total > MAX_TOTAL_BYTES {
-        return Err(ArchiveError::TooLarge);
-    }
-    Ok(())
 }
 
 /// Extracts a zip archive into `destination`, optionally stripping a prefix.
@@ -138,9 +161,9 @@ pub fn extract_zip(
             continue;
         };
 
-        account(&mut total, entry.size())?;
         let target = destination.join(&final_relative);
-        write_entry(&mut entry, &target)?;
+        let written = write_entry(&mut entry, &target, MAX_TOTAL_BYTES - total)?;
+        total = total.saturating_add(written);
     }
 
     Ok(())
@@ -191,14 +214,9 @@ pub fn extract_tar_gz(
             continue;
         };
 
-        let size = entry
-            .header()
-            .size()
-            .map_err(|error| ArchiveError::Archive(error.to_string()))?;
-        account(&mut total, size)?;
-
         let target = destination.join(&final_relative);
-        write_entry(&mut entry, &target)?;
+        let written = write_entry(&mut entry, &target, MAX_TOTAL_BYTES - total)?;
+        total = total.saturating_add(written);
     }
 
     Ok(())

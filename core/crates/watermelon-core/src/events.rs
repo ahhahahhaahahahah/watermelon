@@ -5,10 +5,9 @@
 
 use std::sync::Arc;
 
-use watermelon_domain::{JobProgress, LibraryEntry, TaskProgress, ToolchainRecord};
 use watermelon_ipc::proto::{event, Event};
 use watermelon_ipc::CoreEventBus;
-use watermelon_ports::{CoreEvent, CoreWarning, EventBus, ProbeEvent};
+use watermelon_ports::{CoreEvent, EventBus};
 
 use crate::mapping;
 use crate::preview::PreviewCache;
@@ -30,14 +29,6 @@ impl DomainEventBus {
             progress,
             previews,
         }
-    }
-
-    pub fn ipc_bus(&self) -> &Arc<CoreEventBus> {
-        &self.bus
-    }
-
-    pub fn publish_event(&self, event: CoreEvent) {
-        self.publish(event);
     }
 }
 
@@ -173,37 +164,4 @@ impl EventBus for DomainEventBus {
             self.bus.publish(event);
         }
     }
-}
-
-/// Helper used by services that need to publish a warning.
-pub fn warning(code: impl Into<String>, message: impl Into<String>) -> CoreEvent {
-    CoreEvent::Warning(CoreWarning {
-        code: code.into(),
-        message: message.into(),
-    })
-}
-
-/// Helper used when a task progress update must be published.
-pub fn task_progress(progress: TaskProgress) -> CoreEvent {
-    CoreEvent::TaskProgress(progress)
-}
-
-/// Helper used when a job progress update must be published.
-pub fn job_progress(progress: JobProgress) -> CoreEvent {
-    CoreEvent::JobProgress(progress)
-}
-
-/// Helper used when a library entry is created.
-pub fn library_changed(entry: LibraryEntry) -> CoreEvent {
-    CoreEvent::LibraryChanged(entry)
-}
-
-/// Helper used when a toolchain set changes.
-pub fn toolchain_changed(record: ToolchainRecord) -> CoreEvent {
-    CoreEvent::ToolchainChanged(record)
-}
-
-/// Helper used for probe events.
-pub fn probe_event(event: ProbeEvent) -> CoreEvent {
-    CoreEvent::Probe(event)
 }

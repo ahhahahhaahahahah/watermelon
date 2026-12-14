@@ -1,5 +1,5 @@
 using System.Buffers.Binary;
-using System.Diagnostics;
+using System.IO;
 using System.IO.Pipes;
 using Google.Protobuf;
 using Watermelon.Ipc.V1;
@@ -11,6 +11,8 @@ namespace Watermelon.CoreClient;
 ///
 /// One reader task owns the socket. Responses are routed to the waiting caller
 /// by request id, events are raised on the caller's synchronization context.
+/// When the pipe closes, every waiting caller is released with an error: a
+/// request must never wait forever for a core that is already gone.
 /// </summary>
 public sealed class CoreConnection : IAsyncDisposable
 {
@@ -26,6 +28,7 @@ public sealed class CoreConnection : IAsyncDisposable
     private ulong _nextRequest;
     private Task? _reader;
     private bool _disposed;
+    private int _closed;
 
     private CoreConnection(NamedPipeClientStream pipe)
     {
@@ -35,7 +38,7 @@ public sealed class CoreConnection : IAsyncDisposable
     /// <summary>Raised for every event pushed by the core.</summary>
     public event Action<Event>? EventReceived;
 
-    /// <summary>Raised when the connection is closed by the core.</summary>
+    /// <summary>Raised once when the connection is closed by the core.</summary>
     public event Action<string>? Disconnected;
 
     /// <summary>Opens a connection and performs the protocol handshake.</summary>
@@ -133,8 +136,43 @@ public sealed class CoreConnection : IAsyncDisposable
         }
         catch (Exception error)
         {
-            Disconnected?.Invoke(error.Message);
+            NotifyDisconnected(error.Message);
         }
+        finally
+        {
+            FailPending();
+            NotifyDisconnected("the core connection is closed");
+        }
+    }
+
+    /// <summary>
+    /// Releases every caller that is still waiting for a response.
+    ///
+    /// Without this step a request sent just before the pipe closed would wait
+    /// for a response that can never arrive, and the window would keep the
+    /// action disabled forever.
+    /// </summary>
+    private void FailPending()
+    {
+        List<TaskCompletionSource<Response>> waiting;
+        lock (_pendingLock)
+        {
+            waiting = _pending.Values.ToList();
+            _pending.Clear();
+        }
+        foreach (var completion in waiting)
+        {
+            completion.TrySetException(new IOException("the core connection is closed"));
+        }
+    }
+
+    private void NotifyDisconnected(string reason)
+    {
+        if (Interlocked.Exchange(ref _closed, 1) != 0)
+        {
+            return;
+        }
+        Disconnected?.Invoke(reason);
     }
 
     private async Task<Frame> ReadFrameAsync(CancellationToken cancellationToken)

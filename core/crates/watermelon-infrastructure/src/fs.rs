@@ -7,7 +7,6 @@
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use watermelon_ports::{FileEntry, FileSystem, FsError};
 
 pub struct StdFileSystem;
@@ -91,6 +90,10 @@ impl FileSystem for StdFileSystem {
             }
         }
 
+        // The finalizer picks the primary artifact from this order. A stable
+        // order makes the choice deterministic instead of dependent on the
+        // directory enumeration order.
+        result.sort_by(|left, right| left.path.cmp(&right.path));
         Ok(result)
     }
 
@@ -129,11 +132,8 @@ impl FileSystem for StdFileSystem {
         tokio::fs::write(extended(&temporary), bytes)
             .await
             .map_err(|error| io_error(&temporary, error))?;
-        if tokio::fs::metadata(extended(path)).await.is_ok() {
-            tokio::fs::remove_file(extended(path))
-                .await
-                .map_err(|error| io_error(path, error))?;
-        }
+        // Rename replaces the target on Windows and on Unix. Removing it first
+        // would leave a window in which the file does not exist at all.
         tokio::fs::rename(extended(&temporary), extended(path))
             .await
             .map_err(|error| io_error(path, error))
@@ -179,25 +179,49 @@ impl FileSystem for StdFileSystem {
     async fn exists(&self, path: &Path) -> bool {
         tokio::fs::metadata(extended(path)).await.is_ok()
     }
+}
 
-    async fn is_dir(&self, path: &Path) -> bool {
-        tokio::fs::metadata(extended(path))
-            .await
-            .map(|metadata| metadata.is_dir())
-            .unwrap_or(false)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir() -> PathBuf {
+        let path = std::env::temp_dir().join(format!("watermelon-fs-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&path).expect("temp dir");
+        path
     }
 
-    async fn file_size(&self, path: &Path) -> Result<u64, FsError> {
-        tokio::fs::metadata(extended(path))
-            .await
-            .map(|metadata| metadata.len())
-            .map_err(|error| io_error(path, error))
+    #[tokio::test]
+    async fn writing_a_file_replaces_its_contents() {
+        let dir = temp_dir();
+        let path = dir.join("note.txt");
+        let fs = StdFileSystem;
+        fs.write_bytes(&path, b"one").await.expect("first write");
+        fs.write_bytes(&path, b"two").await.expect("second write");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "two");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
-    async fn modified_at(&self, path: &Path) -> Result<Option<DateTime<Utc>>, FsError> {
-        let metadata = tokio::fs::metadata(extended(path))
-            .await
-            .map_err(|error| io_error(path, error))?;
-        Ok(metadata.modified().ok().map(DateTime::<Utc>::from))
+    #[tokio::test]
+    async fn listing_files_is_sorted_and_skips_directories() {
+        let dir = temp_dir();
+        std::fs::create_dir_all(dir.join("sub")).expect("sub");
+        std::fs::write(dir.join("b.txt"), b"b").expect("b");
+        std::fs::write(dir.join("a.txt"), b"a").expect("a");
+        std::fs::write(dir.join("sub").join("c.txt"), b"c").expect("c");
+        let files = StdFileSystem.list_files(&dir).await.expect("list");
+        let names: Vec<String> = files
+            .iter()
+            .map(|entry| {
+                entry
+                    .path
+                    .strip_prefix(&dir)
+                    .expect("relative")
+                    .to_string_lossy()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(names, vec!["a.txt", "b.txt", "sub\\c.txt"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

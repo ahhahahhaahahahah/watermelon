@@ -8,8 +8,6 @@
 
 use std::time::Duration;
 
-use tokio_util::sync::CancellationToken;
-
 use watermelon_domain::{CookieBrowser, EngineErrorKind};
 use watermelon_engine_api::{EngineContext, EngineError};
 use watermelon_ports::ProcessSpec;
@@ -58,11 +56,15 @@ pub async fn extract(
 
     let result = tokio::time::timeout(
         EXTRACTION_TIMEOUT,
-        context.process.run_capture(spec, CancellationToken::new()),
+        context.process.run_capture(spec, context.cancel.clone()),
     )
     .await;
 
     let output = match result {
+        Ok(Ok(output)) if output.canceled => {
+            let _ = std::fs::remove_file(&target);
+            return Err(EngineError::canceled());
+        }
         Ok(Ok(output)) => output,
         Ok(Err(error)) => {
             let _ = std::fs::remove_file(&target);

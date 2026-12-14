@@ -50,7 +50,6 @@ pub trait JobStore: Send + Sync {
     async fn get_job(&self, id: JobId) -> Result<Option<Job>, StoreError>;
     async fn list_jobs(&self, limit: u32) -> Result<Vec<Job>, StoreError>;
     async fn load_manifest(&self, id: JobId) -> Result<Option<JobManifest>, StoreError>;
-    async fn set_manifest_progress(&self, id: JobId, materialized: u32) -> Result<(), StoreError>;
     async fn jobs_for_materialization(&self) -> Result<Vec<MaterializationCursor>, StoreError>;
     async fn delete_job(&self, id: JobId) -> Result<(), StoreError>;
     async fn count_tasks(&self, job: JobId, states: &[TaskState]) -> Result<u64, StoreError>;
@@ -59,6 +58,14 @@ pub trait JobStore: Send + Sync {
 #[async_trait]
 pub trait TaskStore: Send + Sync {
     async fn insert_tasks(&self, tasks: &[Task]) -> Result<(), StoreError>;
+    /// Inserts a materialized batch and advances the job cursor in one
+    /// transaction. A crash can never leave the cursor behind the tasks.
+    async fn insert_tasks_with_progress(
+        &self,
+        job: JobId,
+        tasks: &[Task],
+        materialized: u32,
+    ) -> Result<(), StoreError>;
     async fn update_task(&self, task: &Task) -> Result<(), StoreError>;
     async fn get_task(&self, id: TaskId) -> Result<Option<Task>, StoreError>;
     async fn list_tasks(
@@ -78,7 +85,6 @@ pub trait TaskStore: Send + Sync {
         states: &[TaskState],
     ) -> Result<Vec<Task>, StoreError>;
     async fn reset_interrupted(&self) -> Result<u64, StoreError>;
-    async fn delete_tasks(&self, job: JobId) -> Result<(), StoreError>;
     async fn count_in_states(&self, job: JobId, states: &[TaskState]) -> Result<u64, StoreError>;
 }
 

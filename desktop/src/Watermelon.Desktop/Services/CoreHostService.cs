@@ -61,6 +61,9 @@ public sealed class CoreHostService : IAsyncDisposable
 
     private async Task ConnectCoreAsync(CancellationToken cancellationToken)
     {
+        // Drop the old subscription before a new connection is stored. Otherwise
+        // a stale client would keep raising events into the same window.
+        DetachClient();
         var client = await _host.ConnectAsync(cancellationToken).ConfigureAwait(false);
         client.EventReceived += OnEvent;
         client.Disconnected += OnDisconnected;
@@ -74,6 +77,15 @@ public sealed class CoreHostService : IAsyncDisposable
 
     private void OnEvent(Event value)
     {
+        // The core drops progress first when a client falls behind. The warning
+        // asks for a fresh snapshot, which is the only way to recover the state
+        // that was missed without reconnecting the pipe.
+        if (value.KindCase == Event.KindOneofCase.Warning
+            && value.Warning.Code == "core.resync_required")
+        {
+            _ = RefreshAfterResyncAsync();
+            return;
+        }
         if (value.KindCase == Event.KindOneofCase.ShuttingDown)
         {
             if (value.ShuttingDown.ForUpdate)
@@ -145,6 +157,19 @@ public sealed class CoreHostService : IAsyncDisposable
         }
     }
 
+    private async Task RefreshAfterResyncAsync()
+    {
+        try
+        {
+            await RefreshSnapshotAsync(_lifetime.Token).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // A snapshot can fail while the core is restarting. The reconnect
+            // loop requests a fresh one as soon as the pipe is back.
+        }
+    }
+
     private void DetachClient()
     {
         if (_client is null)
@@ -207,6 +232,7 @@ public sealed class CoreHostService : IAsyncDisposable
         _shuttingDown = true;
         _reconnect?.Cancel();
         await _host.ShutdownAsync(CancellationToken.None).ConfigureAwait(false);
+        DetachClient();
     }
 
     public async ValueTask DisposeAsync()

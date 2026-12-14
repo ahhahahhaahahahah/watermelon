@@ -303,3 +303,46 @@ impl DownloadOptions {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_height_roundtrips_through_the_wire_form() {
+        assert_eq!(Quality::parse("1080p"), Some(Quality::Height(1080)));
+        assert_eq!(Quality::Height(720).as_str(), "720p");
+        assert_eq!(Quality::parse("best"), Some(Quality::Best));
+        assert_eq!(Quality::parse("audio"), Some(Quality::Audio));
+    }
+
+    #[test]
+    fn an_out_of_range_height_is_rejected() {
+        assert!(Quality::parse("0p").is_none());
+        assert!(Quality::parse(&format!("{}p", Quality::MAX_HEIGHT + 1)).is_none());
+    }
+
+    #[test]
+    fn fragment_and_connection_bounds_are_validated() {
+        let mut options = DownloadOptions {
+            concurrent_fragments: 0,
+            ..DownloadOptions::default()
+        };
+        assert!(options.validate().is_err());
+        options.concurrent_fragments = 33;
+        assert!(options.validate().is_err());
+        options.concurrent_fragments = 4;
+        options.aria2c.enabled = true;
+        options.aria2c.connections = 0;
+        assert!(options.validate().is_err());
+    }
+
+    #[test]
+    fn an_empty_format_identifier_is_rejected() {
+        let options = DownloadOptions {
+            format_id: Some("  ".to_string()),
+            ..DownloadOptions::default()
+        };
+        assert!(options.validate().is_err());
+    }
+}

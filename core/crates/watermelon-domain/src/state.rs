@@ -79,7 +79,18 @@ impl JobState {
             Draft => matches!(next, Probing | Canceled),
             Probing => matches!(next, Ready | Failed | Canceled),
             Ready => matches!(next, Queued | Canceled),
-            Queued => matches!(next, Running | Paused | Canceled | Interrupted),
+            // A job can settle before its first task starts: every item can be
+            // skipped or fail on a missing output folder or toolchain.
+            Queued => matches!(
+                next,
+                Running
+                    | Paused
+                    | Canceled
+                    | Interrupted
+                    | Completed
+                    | CompletedWithErrors
+                    | Failed
+            ),
             Running => matches!(
                 next,
                 Completed | CompletedWithErrors | Failed | Paused | Canceled | Interrupted
@@ -165,7 +176,9 @@ impl TaskState {
     pub fn can_transition_to(self, next: TaskState) -> bool {
         use TaskState::*;
         match self {
-            Pending => matches!(next, Running | Skipped | Canceled | Paused),
+            // A task can fail before it starts: the output folder can be
+            // missing and the toolchain can be incomplete.
+            Pending => matches!(next, Running | Skipped | Canceled | Paused | Failed),
             // A transient failure returns the task to the queue for another
             // attempt without a new user action.
             Running => matches!(
@@ -190,5 +203,50 @@ impl TaskState {
                 to: next.as_str().to_string(),
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_finished_job_never_restarts() {
+        assert!(!JobState::Completed.can_transition_to(JobState::Queued));
+        assert!(!JobState::Canceled.can_transition_to(JobState::Queued));
+    }
+
+    #[test]
+    fn a_failed_job_can_be_retried() {
+        assert!(JobState::Failed.can_transition_to(JobState::Queued));
+        assert!(JobState::CompletedWithErrors.can_transition_to(JobState::Queued));
+    }
+
+    #[test]
+    fn a_finalizing_task_can_be_interrupted_by_shutdown() {
+        assert!(TaskState::Finalizing.can_transition_to(TaskState::Interrupted));
+    }
+
+    #[test]
+    fn a_finished_task_is_terminal() {
+        assert!(!TaskState::Completed.can_transition_to(TaskState::Pending));
+        assert!(!TaskState::Canceled.can_transition_to(TaskState::Pending));
+    }
+
+    #[test]
+    fn a_running_task_can_be_queued_again_for_a_retry() {
+        assert!(TaskState::Running.can_transition_to(TaskState::Pending));
+    }
+
+    #[test]
+    fn a_task_can_fail_before_it_starts() {
+        assert!(TaskState::Pending.can_transition_to(TaskState::Failed));
+    }
+
+    #[test]
+    fn a_queued_job_can_settle_without_running() {
+        assert!(JobState::Queued.can_transition_to(JobState::Failed));
+        assert!(JobState::Queued.can_transition_to(JobState::Completed));
+        assert!(JobState::Queued.can_transition_to(JobState::CompletedWithErrors));
     }
 }

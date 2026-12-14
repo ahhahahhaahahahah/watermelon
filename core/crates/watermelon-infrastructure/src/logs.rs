@@ -21,7 +21,6 @@ const MAX_MESSAGE_CHARS: usize = 16_000;
 
 struct State {
     file: File,
-    path: PathBuf,
     size: u64,
 }
 
@@ -38,12 +37,14 @@ impl JsonlLogger {
         let size = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
         Ok(Self {
             directory,
-            state: Mutex::new(State { file, path, size }),
+            state: Mutex::new(State { file, size }),
         })
     }
 
     fn rotate(state: &mut State, directory: &Path) -> std::io::Result<()> {
-        for index in (1..MAX_FILES).rev() {
+        // Keep files 0..MAX_FILES-1. Shifting the oldest into the last slot
+        // would create one file more than `tail` reads.
+        for index in (1..(MAX_FILES - 1)).rev() {
             let from = directory.join(format!("watermelon-{index}.jsonl"));
             let to = directory.join(format!("watermelon-{}.jsonl", index + 1));
             if from.exists() {
@@ -57,7 +58,6 @@ impl JsonlLogger {
         }
         let path = directory.join("watermelon-0.jsonl");
         state.file = OpenOptions::new().create(true).append(true).open(&path)?;
-        state.path = path;
         state.size = 0;
         Ok(())
     }
@@ -172,8 +172,9 @@ impl Logger for JsonlLogger {
                 files.push(path);
             }
         }
+        // File 0 is the newest. Reading from the newest file first is what makes
+        // the limit apply to the newest lines instead of the oldest ones.
         files.sort();
-        files.reverse();
 
         let mut collected: Vec<String> = Vec::new();
         for path in files {
@@ -195,5 +196,49 @@ impl Logger for JsonlLogger {
         collected.truncate(lines);
         collected.reverse();
         Ok(collected)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use watermelon_ports::{LogEntry, LogLevel};
+
+    fn temp_dir() -> PathBuf {
+        let path = std::env::temp_dir().join(format!("watermelon-logs-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&path).expect("temp dir");
+        path
+    }
+
+    #[tokio::test]
+    async fn the_tail_is_taken_from_the_newest_file() {
+        let dir = temp_dir();
+        std::fs::write(dir.join("watermelon-2.jsonl"), "older-1\n").expect("older");
+        std::fs::write(dir.join("watermelon-1.jsonl"), "old-1\nold-2\n").expect("old");
+        let logger = JsonlLogger::new(dir.clone()).expect("logger");
+        logger.log(LogEntry::new(LogLevel::Info, "test", "new-1"));
+        logger.log(LogEntry::new(LogLevel::Info, "test", "new-2"));
+
+        let lines = logger.tail(3).await.expect("tail");
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].contains("old-2"));
+        assert!(lines[1].contains("new-1"));
+        assert!(lines[2].contains("new-2"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_password_value_is_redacted_before_it_reaches_disk() {
+        let dir = temp_dir();
+        let logger = JsonlLogger::new(dir.clone()).expect("logger");
+        logger.log(LogEntry::new(
+            LogLevel::Warn,
+            "test",
+            "request failed password: hunter2",
+        ));
+        let contents = std::fs::read_to_string(dir.join("watermelon-0.jsonl")).expect("read");
+        assert!(!contents.contains("hunter2"));
+        assert!(contents.contains("[redacted]"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

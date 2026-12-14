@@ -63,6 +63,10 @@ pub struct Finalizer {
     library_store: Arc<dyn LibraryStore>,
     logger: Arc<dyn Logger>,
     clock: Arc<dyn watermelon_ports::Clock>,
+    /// Serializes finalization. Two tasks of the same title would otherwise
+    /// both observe a free target name and the second move would replace the
+    /// first file.
+    write_lock: tokio::sync::Mutex<()>,
 }
 
 impl Finalizer {
@@ -79,12 +83,14 @@ impl Finalizer {
             library_store,
             logger,
             clock,
+            write_lock: tokio::sync::Mutex::new(()),
         }
     }
 
     /// Finalizes a completed task. Returns the library entry after all files
     /// have been moved and recorded.
     pub async fn finalize(&self, request: FinalizeRequest) -> Result<LibraryEntry, FinalizeError> {
+        let _guard = self.write_lock.lock().await;
         let task = &request.task;
 
         if let Some(plan) = self.finalize_store.load_plan(task.id).await? {
@@ -267,6 +273,7 @@ impl Finalizer {
         task: &Task,
         staging: &Path,
     ) -> Result<Option<LibraryEntry>, FinalizeError> {
+        let _guard = self.write_lock.lock().await;
         let Some(plan) = self.finalize_store.load_plan(task.id).await? else {
             return Ok(None);
         };
@@ -289,21 +296,28 @@ impl Finalizer {
             if self.fs.exists(&item.source).await {
                 match self.fs.rename(&item.source, &item.target).await {
                     Ok(()) => {}
+                    Err(_) if self.fs.exists(&item.target).await => {
+                        // A file appeared at the target after the plan was
+                        // written. Copying over it would destroy an unrelated
+                        // download, so the plan is reported as broken.
+                        return Err(FinalizeError::Fs(FsError::Io {
+                            path: item.target.to_string_lossy().to_string(),
+                            message: "target already exists".to_string(),
+                        }));
+                    }
                     Err(_) => {
                         self.fs.copy(&item.source, &item.target).await?;
                         self.fs.remove_file(&item.source).await?;
                     }
                 }
             } else if !self.fs.exists(&item.target).await {
-                self.logger.log(
-                    LogEntry::new(
-                        LogLevel::Warn,
-                        "finalizer",
-                        "journal references a missing source file",
-                    )
-                    .field("task_id", plan.task_id.to_string())
-                    .field("source", item.source.to_string_lossy().to_string()),
-                );
+                // Both the source and the target are gone. Recording the entry
+                // anyway would make the library point at a file that does not
+                // exist, so the plan is reported as broken instead.
+                return Err(FinalizeError::Fs(FsError::Io {
+                    path: item.source.to_string_lossy().to_string(),
+                    message: "the journal source and target are both missing".to_string(),
+                }));
             }
             item.moved = true;
             self.finalize_store
@@ -346,7 +360,10 @@ impl Finalizer {
             } else {
                 base.with_suffix(&format!(" ({attempt})"))
             };
-            let key = candidate.as_str().to_string();
+            // Windows compares file names without case. Two planned names that
+            // differ only in case would otherwise both pass this check and the
+            // second move would replace the first file.
+            let key = candidate.as_str().to_lowercase();
             if planned.contains(&key) {
                 continue;
             }

@@ -51,6 +51,8 @@ pub struct CoreContext {
     pub os: String,
     pub settings: Arc<dyn SettingsStore>,
     pub settings_cache: Arc<tokio::sync::RwLock<AppSettings>>,
+    /// Serializes read-modify-write passes over the stored settings.
+    pub settings_write: Arc<tokio::sync::Mutex<()>>,
     pub fs: Arc<dyn FileSystem>,
     pub http: Arc<dyn HttpClient>,
     pub process: Arc<dyn ProcessRunner>,

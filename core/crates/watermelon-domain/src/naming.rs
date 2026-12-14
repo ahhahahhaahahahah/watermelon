@@ -176,12 +176,17 @@ impl Field {
 
         let (name, padding) = match name_part.split_once(':') {
             Some((name, spec)) => {
-                if spec.is_empty() || !spec.chars().all(|character| character.is_ascii_digit()) {
-                    return Err(DomainError::InvalidTemplate {
+                let width = spec
+                    .parse::<usize>()
+                    .map_err(|_| DomainError::InvalidTemplate {
                         reason: format!("invalid padding in field `{name}`"),
+                    })?;
+                if !(1..=32).contains(&width) {
+                    return Err(DomainError::InvalidTemplate {
+                        reason: format!("padding in field `{name}` must be between 1 and 32"),
                     });
                 }
-                (name, Some(spec.len()))
+                (name, Some(width))
             }
             None => (name_part, None),
         };
@@ -510,7 +515,10 @@ pub fn sanitize_component(raw: &str) -> String {
         let hash = fnv1a(value.as_bytes());
         let keep = MAX_COMPONENT_LEN - 9;
         let prefix: String = value.chars().take(keep).collect();
-        value = format!("{prefix}-{hash:08x}");
+        // The width in a format string is a minimum. A 64-bit hash would print
+        // up to 16 characters and push the component over the limit, so only the
+        // low 32 bits are kept.
+        value = format!("{prefix}-{:08x}", hash as u32);
     }
 
     value
@@ -523,4 +531,57 @@ fn fnv1a(bytes: &[u8]) -> u64 {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     hash
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_field_value_never_creates_a_folder() {
+        let context = TemplateContext::new()
+            .with("title", "a/b\\c")
+            .with("id", "x");
+        let path = render_path("{title} [{id}]", &context).expect("path");
+        assert_eq!(path.as_str(), "a_b_c [x]");
+    }
+
+    #[test]
+    fn a_reserved_device_name_is_prefixed() {
+        assert_eq!(sanitize_component("CON"), "_CON");
+        assert_eq!(sanitize_component("con.txt"), "_con.txt");
+    }
+
+    #[test]
+    fn parent_traversal_is_neutralized() {
+        let path = SafeRelativePath::new("../evil").expect("path");
+        assert_eq!(path.as_str(), "_/evil");
+    }
+
+    #[test]
+    fn an_overlong_component_is_bounded() {
+        let clean = sanitize_component(&"a".repeat(200));
+        assert!(clean.chars().count() <= MAX_COMPONENT_LEN);
+    }
+
+    #[test]
+    fn a_suffix_keeps_the_extension() {
+        let path = SafeRelativePath::new("a/b.mp4").expect("path");
+        assert_eq!(path.with_suffix(" (1)").as_str(), "a/b (1).mp4");
+        assert_eq!(path.with_stem_suffix(".en", "vtt").as_str(), "a/b.en.vtt");
+    }
+
+    #[test]
+    fn an_invalid_template_is_rejected_at_configuration_time() {
+        assert!(Template::parse("{title").is_err());
+        assert!(Template::parse("title}").is_err());
+        assert!(Template::parse("{title|unknown}").is_err());
+    }
+
+    #[test]
+    fn padding_uses_the_written_width() {
+        let context = TemplateContext::new().with_index(7);
+        let path = render_path("{index:03}", &context).expect("path");
+        assert_eq!(path.as_str(), "007");
+    }
 }

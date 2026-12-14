@@ -41,7 +41,7 @@ public static class ErrorMessage
             "job.not_found" => "error.job.not_found",
             "store.error" => "error.store",
             "scheduler.unavailable" => "error.scheduler",
-            "toolchain.not_ready" or "toolchain.not_found" => "error.tools.missing",
+            "toolchain.not_ready" or "toolchain.not_found" or "engine.not_available" => "error.tools.missing",
             "toolchain.install" or "toolchain.activate_failed" or "toolchain.check_failed"
                 or "toolchain.manifest_invalid" or "toolchain.remove_failed"
                 or "toolchain.unavailable" or "toolchain.active" or "toolchain.store" => "error.tools.install",
@@ -89,6 +89,7 @@ public static class ErrorMessage
             "engine.unsupported_url" => "error.engine.unsupported_url",
             "engine.formats_unavailable" => "error.engine.formats_unavailable",
             "engine.canceled" => "error.engine.canceled",
+            "engine.unregistered" => "error.tools.install",
             "engine.unknown" or "job.failed" or "finalize.failed" => "error.engine.unknown",
             "core.interrupted" => "error.request.failed",
             _ => "error.request.failed",

@@ -18,18 +18,20 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use watermelon_application::{FinalizeRequest, Finalizer};
 use watermelon_domain::{
-    EngineErrorInfo, EngineErrorKind, ErrorInfo, JobId, JobState, Task, TaskId, TaskProgress,
-    TaskState, TransferPhase,
+    EngineErrorInfo, EngineErrorKind, ErrorInfo, JobId, JobState, Task, TaskId, TaskState,
+    TransferPhase,
 };
 use watermelon_engine_api::{DownloadRequest, Engine, EngineEvent, EventSink, SharedSink};
-use watermelon_ports::{CoreEvent, LogEntry, LogLevel, TaskStore};
+use watermelon_ports::{CoreEvent, LogEntry, LogLevel};
 
 use crate::context::{CoreContext, EngineContextError, ToolchainState};
-use crate::progress::ProgressCache;
 use crate::services;
 
 const TICK_INTERVAL: Duration = Duration::from_millis(400);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+/// Items materialized from one manifest per tick. A large channel is turned
+/// into rows in bounded batches instead of one huge transaction.
+const MATERIALIZE_BATCH: usize = 500;
 const MAX_ATTEMPTS: u32 = 4;
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
 /// Upper bound for waiting on a cancelled runner before its staging is removed.
@@ -250,7 +252,7 @@ impl Scheduler {
             if start >= manifest.items.len() {
                 continue;
             }
-            let end = manifest.items.len();
+            let end = (start + MATERIALIZE_BATCH).min(manifest.items.len());
             let now = Utc::now();
 
             let mut tasks = Vec::with_capacity(end - start);
@@ -285,9 +287,12 @@ impl Scheduler {
                 continue;
             }
 
+            // The rows and the cursor advance are one transaction, so a crash
+            // between them cannot materialize the same items twice.
+            let materialized = cursor.materialized + tasks.len() as u32;
             self.context
                 .tasks
-                .insert_tasks(&tasks)
+                .insert_tasks_with_progress(job.id, &tasks, materialized)
                 .await
                 .map_err(|error| error.to_string())?;
 
@@ -295,13 +300,6 @@ impl Scheduler {
             // attempt starts with the task instead of waiting for the interface
             // to ask for it.
             self.context.previews.ensure_all(&tasks, &manifest).await;
-
-            let materialized = cursor.materialized + tasks.len() as u32;
-            self.context
-                .store
-                .set_manifest_progress(job.id, materialized)
-                .await
-                .map_err(|error| error.to_string())?;
 
             self.context.progress.set_job_total(job.id, cursor.total);
 
@@ -366,6 +364,13 @@ impl Scheduler {
             return Err("job disappeared".to_string());
         };
 
+        // A paused or interrupted job keeps its pending tasks queued until the
+        // user resumes it. Without this guard pausing a playlist would stop the
+        // current item and immediately start the next one.
+        if !job_state_allows_start(job.state) {
+            return Ok(());
+        }
+
         let toolchain = match &job.toolchain_set_id {
             Some(set_id) => {
                 match services::toolchain_state_for(&self.context, &set_id.to_string()).await {
@@ -395,11 +400,25 @@ impl Scheduler {
             .map(|state| state.capabilities.clone())
             .unwrap_or_default();
 
-        let engine = self
-            .context
-            .engines
-            .get(&job.engine_id)
-            .ok_or_else(|| format!("engine {} is not registered", job.engine_id))?;
+        let Some(engine) = self.context.engines.get(&job.engine_id) else {
+            // An engine id that is no longer registered (for example a job
+            // created by a build that shipped the simulation engine) cannot
+            // run. Failing the task is the only terminal answer.
+            let mut failed = task.clone();
+            if failed.state.can_transition_to(TaskState::Failed) {
+                failed.state = TaskState::Failed;
+            }
+            failed.error = Some(ErrorInfo {
+                code: "engine.unregistered".to_string(),
+                message: format!("engine {} is not registered", job.engine_id),
+            });
+            failed.updated_at = Utc::now();
+            failed.finished_at = Some(Utc::now());
+            let _ = self.context.tasks.update_task(&failed).await;
+            self.context.events.publish(CoreEvent::TaskChanged(failed));
+            self.settle_job(task.job_id).await;
+            return Ok(());
+        };
         if toolchain.is_none() && !engine.descriptor().required_capabilities.is_empty() {
             return Err(TOOLCHAIN_NOT_READY.to_string());
         }
@@ -409,6 +428,29 @@ impl Scheduler {
             .engines
             .resolve_for(Some(&job.engine_id), &capabilities)
             .ok_or_else(|| format!("engine {} is not registered", job.engine_id))?;
+
+        // Resolve the output folder before the task becomes running. A missing
+        // folder is a terminal result, not a reason to leave a task in the
+        // running state with no runner behind it.
+        let (output_root, root_id) = match self.resolve_output_root(&job).await {
+            Ok(value) => value,
+            Err(error) => {
+                let mut failed = task.clone();
+                if failed.state.can_transition_to(TaskState::Failed) {
+                    failed.state = TaskState::Failed;
+                }
+                failed.error = Some(ErrorInfo {
+                    code: "output_root.missing".to_string(),
+                    message: error,
+                });
+                failed.updated_at = Utc::now();
+                failed.finished_at = Some(Utc::now());
+                let _ = self.context.tasks.update_task(&failed).await;
+                self.context.events.publish(CoreEvent::TaskChanged(failed));
+                self.settle_job(task.job_id).await;
+                return Ok(());
+            }
+        };
 
         let mut running = task.clone();
         running.state = running
@@ -423,7 +465,10 @@ impl Scheduler {
             .await
             .map_err(|error| error.to_string())?;
 
-        if job.state == JobState::Queued {
+        // Only a moving job starts its pending tasks. A paused or interrupted
+        // job keeps them queued until the user resumes it, otherwise pausing a
+        // playlist would not stop the next item from starting.
+        if job_state_allows_start(job.state) {
             if let Ok(next) = job.state.transition(JobState::Running) {
                 let mut updated = job.clone();
                 updated.state = next;
@@ -444,7 +489,6 @@ impl Scheduler {
         let command_tx = self.command_tx.clone();
         let job_id = task.job_id;
         let task_id = task.id;
-        let (output_root, root_id) = self.resolve_output_root(&job).await?;
         let runner_reason = stop_reason.clone();
         let runner_cancel = cancel.clone();
         let runner_postprocessing = postprocessing.clone();
@@ -836,8 +880,14 @@ impl Scheduler {
         for task in tasks {
             let mut updated = task.clone();
             let target = TaskState::Pending;
+            let was_failed = updated.state == TaskState::Failed;
             if updated.state.can_transition_to(target) {
                 updated.state = target;
+                if was_failed {
+                    updated.attempts = 0;
+                }
+                updated.error = None;
+                updated.finished_at = None;
                 updated.updated_at = Utc::now();
                 let _ = self.context.tasks.update_task(&updated).await;
                 self.context.events.publish(CoreEvent::TaskChanged(updated));
@@ -1066,6 +1116,7 @@ impl Scheduler {
                 updated.state = TaskState::Pending;
                 updated.attempts = 0;
                 updated.error = None;
+                updated.finished_at = None;
                 updated.updated_at = Utc::now();
                 let _ = self.context.tasks.update_task(&updated).await;
                 self.context.events.publish(CoreEvent::TaskChanged(updated));
@@ -1089,6 +1140,7 @@ impl Scheduler {
                 updated.state = TaskState::Pending;
                 updated.attempts = 0;
                 updated.error = None;
+                updated.finished_at = None;
                 updated.updated_at = Utc::now();
                 let _ = self.context.tasks.update_task(&updated).await;
                 self.context.events.publish(CoreEvent::TaskChanged(updated));
@@ -1186,7 +1238,12 @@ impl Scheduler {
     async fn shutdown_active(&mut self) {
         let mut handles: Vec<JoinHandle<()>> = Vec::new();
         for (_, mut active) in self.active.drain() {
-            active.stop_reason.store(STOP_SHUTDOWN, Ordering::SeqCst);
+            // An explicit pause or cancel keeps its reason. Overwriting it with
+            // shutdown would turn a task the user paused into an interrupted
+            // one during a quit.
+            if active.stop_reason.load(Ordering::SeqCst) == STOP_NONE {
+                active.stop_reason.store(STOP_SHUTDOWN, Ordering::SeqCst);
+            }
             active.cancel.cancel();
             if let Some(handle) = active.handle.take() {
                 handles.push(handle);
@@ -1664,6 +1721,11 @@ impl EventSink for TaskSink {
     }
 }
 
+/// True when a job may start one of its pending tasks.
+fn job_state_allows_start(state: JobState) -> bool {
+    matches!(state, JobState::Queued | JobState::Running)
+}
+
 /// Extracts the host used for per-host limits.
 fn host_of(url: &str, playlist_url: Option<&str>, fallback: &str) -> String {
     for value in [Some(url), playlist_url, Some(fallback)]
@@ -1679,24 +1741,16 @@ fn host_of(url: &str, playlist_url: Option<&str>, fallback: &str) -> String {
     "unknown".to_string()
 }
 
-/// Exposes the task store trait for services that need it.
-pub fn task_store(context: &CoreContext) -> &dyn TaskStore {
-    context.tasks.as_ref()
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Default progress observation for a task that has not reported yet.
-pub fn initial_progress(task: &Task, job_total: u64) -> TaskProgress {
-    ProgressCache::initial(
-        task.id,
-        task.job_id,
-        task.index,
-        job_total.min(u32::MAX as u64) as u32,
-    )
-}
-
-/// Marker used when a task is interrupted by shutdown.
-pub fn interrupted_progress(task: &Task, job_total: u64) -> TaskProgress {
-    let mut progress = initial_progress(task, job_total);
-    progress.phase = TransferPhase::Preparing;
-    progress
+    #[test]
+    fn a_paused_job_does_not_start_its_pending_tasks() {
+        assert!(job_state_allows_start(JobState::Queued));
+        assert!(job_state_allows_start(JobState::Running));
+        assert!(!job_state_allows_start(JobState::Paused));
+        assert!(!job_state_allows_start(JobState::Interrupted));
+        assert!(!job_state_allows_start(JobState::Canceled));
+    }
 }

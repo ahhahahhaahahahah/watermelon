@@ -357,6 +357,28 @@ pub async fn load_active_toolchain(
         clear_ready_marker(context);
         return Ok(None);
     };
+    let missing = capabilities.missing(&context.engines.required_capabilities());
+    if !missing.is_empty() {
+        // A set that cannot satisfy the default engine would fail every
+        // download. It is reported as absent so the next install replaces it.
+        context.logger.log(
+            LogEntry::new(
+                LogLevel::Error,
+                "toolchain",
+                "active toolchain lacks required capabilities",
+            )
+            .field(
+                "missing",
+                missing
+                    .iter()
+                    .map(|capability| capability.as_str())
+                    .collect::<Vec<_>>()
+                    .join(","),
+            ),
+        );
+        clear_ready_marker(context);
+        return Ok(None);
+    }
 
     let state = ToolchainState {
         set_id: record.set_id.clone(),
@@ -727,6 +749,17 @@ pub async fn toolchain_state_for(
         .resolver()
         .resolve(set_id, &manifest)
         .ok_or_else(|| "toolchain.incomplete".to_string())?;
+    let missing = capabilities.missing(&context.engines.required_capabilities());
+    if !missing.is_empty() {
+        return Err(format!(
+            "toolchain.incomplete: missing {}",
+            missing
+                .iter()
+                .map(|capability| capability.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        ));
+    }
     Ok(ToolchainState {
         set_id: set_id.to_string(),
         capabilities,

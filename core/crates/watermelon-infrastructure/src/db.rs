@@ -10,9 +10,11 @@ use std::sync::{Mutex, MutexGuard};
 use rusqlite::Connection;
 use watermelon_ports::StoreError;
 
-/// Current schema version. A database created with another version is discarded:
-/// the project is in closed development and recreates its schema.
-const SCHEMA_VERSION: i64 = 4;
+/// Current schema version. A database created with another version is moved
+/// aside and recreated: the project is in closed development and does not
+/// migrate its schema, but an existing file is kept for inspection instead of
+/// being deleted.
+pub const SCHEMA_VERSION: i64 = 4;
 
 pub struct Database {
     connection: Mutex<Connection>,
@@ -33,7 +35,9 @@ impl Database {
                 .unwrap_or(0);
             drop(existing);
             if version != SCHEMA_VERSION {
-                let _ = std::fs::remove_file(path);
+                let backup = path.with_extension(format!("db.bak-{version}"));
+                let _ = std::fs::remove_file(&backup);
+                let _ = std::fs::rename(path, &backup);
                 let _ = std::fs::remove_file(path.with_extension("db-wal"));
                 let _ = std::fs::remove_file(path.with_extension("db-shm"));
             }
@@ -65,7 +69,7 @@ impl Database {
     fn create_schema(&self) -> Result<(), StoreError> {
         let connection = self.lock()?;
         connection
-            .execute_batch(
+            .execute_batch(&format!(
                 r#"
 CREATE TABLE IF NOT EXISTS settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -194,10 +198,40 @@ CREATE TABLE IF NOT EXISTS cookie_jars (
     expires_at TEXT
 );
 
-PRAGMA user_version = 4;
-"#,
-            )
+PRAGMA user_version = {SCHEMA_VERSION};
+"#
+            ))
             .map_err(|error| StoreError::Database(error.to_string()))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_database_from_another_schema_is_kept_as_a_backup() {
+        let directory =
+            std::env::temp_dir().join(format!("watermelon-db-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).expect("temp dir");
+        let path = directory.join("watermelon.db");
+        {
+            let connection = Connection::open(&path).expect("old database");
+            connection
+                .execute_batch("PRAGMA user_version = 3;")
+                .expect("version");
+        }
+
+        let database = Database::open(&path).expect("open");
+        let version: i64 = database
+            .lock()
+            .expect("lock")
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("version");
+        assert_eq!(version, SCHEMA_VERSION);
+        assert!(path.with_extension("db.bak-3").exists());
+        drop(database);
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

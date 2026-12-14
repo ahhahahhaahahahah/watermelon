@@ -226,15 +226,22 @@ impl HealthChecker {
             detail: ejs.unwrap_or_else(|error| error),
         });
 
-        if let Some(deno) = &paths.deno {
-            let result = self
-                .run_version(deno, &["--version"], data_dir, &path_value)
-                .await;
-            checks.push(HealthCheck {
+        match &paths.deno {
+            Some(deno) => {
+                let result = self
+                    .run_version(deno, &["--version"], data_dir, &path_value)
+                    .await;
+                checks.push(HealthCheck {
+                    component: "deno".to_string(),
+                    passed: result.is_ok(),
+                    detail: result.unwrap_or_else(|error| error),
+                });
+            }
+            None => checks.push(HealthCheck {
                 component: "deno".to_string(),
-                passed: result.is_ok(),
-                detail: result.unwrap_or_else(|error| error),
-            });
+                passed: false,
+                detail: "the deno runtime is not installed".to_string(),
+            }),
         }
 
         if let Some(aria2c) = &paths.aria2c {
@@ -248,6 +255,9 @@ impl HealthChecker {
             });
         }
 
+        // The adapter always asks for the bundled Deno runtime to solve the
+        // JavaScript challenge. A set without it cannot download YouTube video,
+        // so it must not be reported as healthy.
         let required = [
             "python",
             "yt_dlp",
@@ -256,6 +266,7 @@ impl HealthChecker {
             "ffprobe",
             "ffmpeg_functional",
             "ejs",
+            "deno",
         ];
         let healthy = checks
             .iter()

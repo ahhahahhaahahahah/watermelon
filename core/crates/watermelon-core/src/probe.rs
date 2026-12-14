@@ -27,6 +27,10 @@ use crate::context::{CoreContext, ToolchainState};
 
 const SESSION_TTL_MINUTES: i64 = 60;
 
+/// Upper bound on sessions kept for the add flow. A client that probes many
+/// sources without creating a job must not grow the map without limit.
+const MAX_SESSIONS: usize = 64;
+
 #[derive(Clone)]
 pub struct ProbeSession {
     pub id: ProbeId,
@@ -91,6 +95,7 @@ impl ProbeService {
         store_session: bool,
         completion: Option<oneshot::Sender<Result<ProbeSession, CoreWarning>>>,
     ) -> Result<ProbeId, String> {
+        self.cleanup().await;
         let toolchain = self.context.active_toolchain().await;
         let capabilities = toolchain
             .as_ref()
@@ -248,11 +253,23 @@ impl ProbeService {
         Some(session)
     }
 
-    /// Drops expired sessions.
+    /// Drops expired sessions and bounds the number of stored ones.
     pub async fn cleanup(&self) {
         let now = Utc::now();
         let mut sessions = self.sessions.lock().await;
         sessions.retain(|_, session| session.expires_at >= now);
+        while sessions.len() > MAX_SESSIONS {
+            let oldest = sessions
+                .iter()
+                .min_by_key(|(_, session)| session.created_at)
+                .map(|(id, _)| *id);
+            match oldest {
+                Some(id) => {
+                    sessions.remove(&id);
+                }
+                None => break,
+            }
+        }
     }
 }
 

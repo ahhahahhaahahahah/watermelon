@@ -36,10 +36,4 @@ pub trait FileSystem: Send + Sync {
     async fn remove_dir_all(&self, path: &Path) -> Result<(), FsError>;
     async fn remove_file(&self, path: &Path) -> Result<(), FsError>;
     async fn exists(&self, path: &Path) -> bool;
-    async fn is_dir(&self, path: &Path) -> bool;
-    async fn file_size(&self, path: &Path) -> Result<u64, FsError>;
-    async fn modified_at(
-        &self,
-        path: &Path,
-    ) -> Result<Option<chrono::DateTime<chrono::Utc>>, FsError>;
 }

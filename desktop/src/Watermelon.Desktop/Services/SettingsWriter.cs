@@ -8,10 +8,12 @@ namespace Watermelon.Desktop.Services;
 /// Sends settings patches for one page.
 ///
 /// Patches are serialized and only the newest answer is applied: a slow response
-/// to an older patch must not overwrite a value the user changed afterwards. A
-/// rejected patch reloads the stored state, so a control never keeps a value the
-/// core refused. The writer is shared by the settings page and the parameters
-/// card, which keeps the ordering and error rules in one place.
+/// to an older patch must not overwrite a value the user changed afterwards. The
+/// write generation is taken after the lock is acquired, so it follows the real
+/// execution order rather than the order in which the calls arrived. A rejected
+/// patch reloads the stored state, so a control never keeps a value the core
+/// refused. The writer is shared by the settings page and the parameters card,
+/// which keeps the ordering and error rules in one place.
 /// </summary>
 public sealed class SettingsWriter : IDisposable
 {
@@ -45,26 +47,39 @@ public sealed class SettingsWriter : IDisposable
         {
             return false;
         }
-        var version = Interlocked.Increment(ref _version);
         var acquired = false;
+        var version = 0;
         try
         {
             await _persist.WaitAsync();
             acquired = true;
+            // The generation follows the execution order. A patch that waits
+            // behind another one must be the newest only when it actually runs.
+            version = Interlocked.Increment(ref _version);
             var response = Responses.EnsureSuccess(
                 await _host.CallAsync(
                     Requests.SettingsPatch(patch, proxyPassword, clearProxyPassword),
                     CancellationToken.None));
-            if (version == _version && response.KindCase == Response.KindOneofCase.Settings)
+            if (version == Volatile.Read(ref _version)
+                && response.KindCase == Response.KindOneofCase.Settings)
             {
                 await Dispatcher.UIThread.InvokeAsync(() => _apply(response.Settings));
             }
             return true;
         }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
         catch (Exception error)
         {
-            await Dispatcher.UIThread.InvokeAsync(() => _report(error));
-            await _reload();
+            // A stale failure must not reload the page over a newer patch that
+            // is already waiting for its turn.
+            if (version != 0 && version == Volatile.Read(ref _version))
+            {
+                await Dispatcher.UIThread.InvokeAsync(() => _report(error));
+                await _reload();
+            }
             return false;
         }
         finally

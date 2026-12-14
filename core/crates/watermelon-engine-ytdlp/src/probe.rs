@@ -181,3 +181,58 @@ pub fn parse_entry(
         video_heights: video_heights(value),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_flat_entry_without_a_url_becomes_a_playlist_item() {
+        let value = json!({
+            "id": "abc",
+            "title": "Title",
+            "playlist_index": 2
+        });
+        let item = parse_entry(&value, 0, "https://example.com/playlist", false).expect("item");
+        assert!(item.url.is_empty());
+        assert_eq!(
+            item.playlist_url.as_deref(),
+            Some("https://example.com/playlist")
+        );
+        assert_eq!(item.playlist_index, Some(2));
+    }
+
+    #[test]
+    fn storyboards_and_audio_are_not_video_heights() {
+        let value = json!({
+            "id": "x",
+            "formats": [
+                {"vcodec": "none", "height": 1080},
+                {"vcodec": "avc1", "height": 720},
+                {"vcodec": "avc1", "height": 1080, "ext": "mhtml"},
+                {"vcodec": "avc1", "height": 480}
+            ]
+        });
+        assert_eq!(video_heights(&value), vec![720, 480]);
+    }
+
+    #[test]
+    fn a_container_with_entries_is_a_playlist() {
+        let value = json!({
+            "_type": "playlist",
+            "title": "List",
+            "playlist_count": 10,
+            "entries": [{"id": "a"}]
+        });
+        let container = parse_container(&value, "fallback");
+        assert!(container.is_playlist);
+        assert_eq!(container.title, "List");
+        assert_eq!(container.total_hint, Some(10));
+    }
+
+    #[test]
+    fn an_entry_without_an_identifier_is_rejected() {
+        assert!(parse_entry(&json!({"title": "No id"}), 0, "source", false).is_none());
+    }
+}

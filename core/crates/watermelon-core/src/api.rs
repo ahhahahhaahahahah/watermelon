@@ -17,7 +17,7 @@ use watermelon_application::{build_job, BuildJobParams};
 use watermelon_domain::{
     render_path, AppSettings, CookieBrowser, CookieJarId, DownloadOptions, Job, JobId, JobSource,
     JobState, LibraryEntry, LibraryEntryId, OutputRoot, OutputRootId, ProbeId, Profile, ProfileId,
-    Quality, SafeRelativePath, SponsorBlockMode, Task, TaskId, TemplateContext,
+    Quality, SponsorBlockMode, Task, TaskId, TemplateContext,
 };
 use watermelon_ipc::proto::request;
 use watermelon_ipc::proto::{
@@ -58,6 +58,9 @@ pub struct ApiService {
 /// State of one quick download request.
 #[derive(Debug, Clone, Copy)]
 enum QuickState {
+    /// The request key is reserved while the probe resolves. A repeated request
+    /// observes this state instead of starting a second probe.
+    Starting,
     Probe(ProbeId),
     Job(JobId),
 }
@@ -619,36 +622,28 @@ impl ApiService {
             .map(|metadata| metadata.len())
             .unwrap_or(0);
         let free_disk = free_space(&self.context, &data_dir).unwrap_or(0);
-        let active = self
+        // One query serves both counters. Two identical reads would double the
+        // database work for a status request that arrives on every page load.
+        let tasks = self
             .context
             .tasks
             .recent_tasks(2000)
             .await
-            .map(|tasks| {
-                tasks
-                    .iter()
-                    .filter(|task| {
-                        matches!(
-                            task.state,
-                            watermelon_domain::TaskState::Running
-                                | watermelon_domain::TaskState::Finalizing
-                        )
-                    })
-                    .count() as u32
+            .unwrap_or_default();
+        let active = tasks
+            .iter()
+            .filter(|task| {
+                matches!(
+                    task.state,
+                    watermelon_domain::TaskState::Running
+                        | watermelon_domain::TaskState::Finalizing
+                )
             })
-            .unwrap_or(0);
-        let pending = self
-            .context
-            .tasks
-            .recent_tasks(2000)
-            .await
-            .map(|tasks| {
-                tasks
-                    .iter()
-                    .filter(|task| task.state == watermelon_domain::TaskState::Pending)
-                    .count() as u32
-            })
-            .unwrap_or(0);
+            .count() as u32;
+        let pending = tasks
+            .iter()
+            .filter(|task| task.state == watermelon_domain::TaskState::Pending)
+            .count() as u32;
         let toolchain_ready = self.context.active_toolchain().await.is_some();
 
         Self::ok(response::Kind::SystemInfo(SystemInfoDto {
@@ -671,11 +666,13 @@ impl ApiService {
     }
 
     async fn probe_run(&self, payload: watermelon_ipc::proto::ProbeRunRequest) -> Response {
-        let options = payload
-            .options
-            .as_ref()
-            .map(mapping::options_from_dto)
-            .unwrap_or_default();
+        let options = match payload.options.as_ref() {
+            Some(dto) => match mapping::options_from_dto(dto) {
+                Ok(options) => options,
+                Err(error) => return Self::error(error.code(), error.to_string()),
+            },
+            None => DownloadOptions::default(),
+        };
         if let Err(error) = options.validate() {
             return Self::error(error.code(), error.to_string());
         }
@@ -725,12 +722,19 @@ impl ApiService {
             return Self::error("probe.not_found", "probe session expired or does not exist");
         };
 
+        let options = match payload.options.as_ref() {
+            Some(dto) => match mapping::options_from_dto(dto) {
+                Ok(options) => Some(options),
+                Err(error) => return Self::error(error.code(), error.to_string()),
+            },
+            None => None,
+        };
         match create_job_from_probe(
             &self.context,
             &self.scheduler,
             session,
             &payload.profile_id,
-            payload.options.as_ref().map(mapping::options_from_dto),
+            options,
             &payload.title,
             &payload.selection,
         )
@@ -909,7 +913,10 @@ impl ApiService {
         // Explorer opens the Desktop when a reveal target does not exist, which
         // looks like the wrong folder. A missing file is reported instead, so
         // the card never sends the user to a folder that has no download.
-        if !path.exists() {
+        // The filesystem port applies the extended-length prefix, so a path
+        // beyond MAX_PATH is checked correctly instead of being reported as
+        // missing by the plain Windows API.
+        if !self.context.fs.exists(&path).await {
             return Self::error(
                 "library.file_missing",
                 "the downloaded file no longer exists",
@@ -933,8 +940,16 @@ impl ApiService {
         let Some(patch) = payload.patch else {
             return Self::error("request.empty_payload", "settings patch is missing");
         };
+        // Serialize the whole read-modify-write pass. Two clients that patch
+        // different fields at the same time must not overwrite each other with
+        // a stale snapshot, and a proxy secret must not be written for a patch
+        // whose value the core then rejects.
+        let _guard = self.context.settings_write.lock().await;
         let mut settings = self.context.settings_snapshot().await;
         if let Err(error) = mapping::apply_settings_patch(&mut settings, &patch) {
+            return Self::error(error.code(), error.to_string());
+        }
+        if let Err(error) = settings.validate() {
             return Self::error(error.code(), error.to_string());
         }
         if patch.proxy.is_some() {
@@ -999,7 +1014,10 @@ impl ApiService {
         profile.name = dto.name;
         profile.is_default = dto.is_default;
         if let Some(options) = &dto.options {
-            profile.options = mapping::options_from_dto(options);
+            match mapping::options_from_dto(options) {
+                Ok(value) => profile.options = value,
+                Err(error) => return Self::error(error.code(), error.to_string()),
+            }
         }
         if let Some(naming) = &dto.naming {
             profile.naming = mapping::naming_from_dto(naming);
@@ -1194,7 +1212,7 @@ impl ApiService {
         }
         let Some(engine_context) = self
             .context
-            .engine_context_for(&engine.descriptor().id, CancellationToken::new())
+            .engine_context_for(&engine.descriptor().id, self.shutdown.clone())
             .await
         else {
             return Self::error("toolchain.not_ready", "no active toolchain");
@@ -1276,7 +1294,7 @@ impl ApiService {
             "library_entries": library.len(),
             "active_toolchain": toolchain,
             "settings": settings,
-            "schema_version": 1,
+            "schema_version": watermelon_infrastructure::db::SCHEMA_VERSION,
         });
         Self::ok(response::Kind::Diagnostics(
             watermelon_ipc::proto::DiagnosticsDto {
@@ -1359,6 +1377,7 @@ impl ApiService {
             }
         };
 
+        let _guard = self.context.settings_write.lock().await;
         let mut settings = self.context.settings_snapshot().await;
         if settings.output_root != Some(root.id) {
             settings.output_root = Some(root.id);
@@ -1407,15 +1426,17 @@ impl ApiService {
             return Self::error(error.code(), error.to_string());
         }
 
+        let mut starting = false;
         if !payload.request_id.is_empty() {
-            let existing = self
-                .quick_requests
-                .lock()
-                .await
-                .get(&payload.request_id)
-                .copied();
-            if let Some(state) = existing {
+            let mut requests = self.quick_requests.lock().await;
+            if let Some(state) = requests.get(&payload.request_id).copied() {
                 return match state {
+                    QuickState::Starting => {
+                        Self::ok(response::Kind::QuickDownload(QuickDownloadStartedDto {
+                            probe_id: String::new(),
+                            job_id: String::new(),
+                        }))
+                    }
                     QuickState::Probe(probe_id) => {
                         Self::ok(response::Kind::QuickDownload(QuickDownloadStartedDto {
                             probe_id: probe_id.to_string(),
@@ -1430,6 +1451,11 @@ impl ApiService {
                     }
                 };
             }
+            // Reserve the key before the probe starts. A second request with the
+            // same id must not start a second probe while the first one is still
+            // resolving.
+            requests.insert(payload.request_id.clone(), QuickState::Starting);
+            starting = true;
         }
 
         // The settings page owns the quick download defaults. The core builds
@@ -1439,10 +1465,15 @@ impl ApiService {
         let (probe_id, completion) = match self.probes.start_for_job(source, options.clone()).await
         {
             Ok(started) => started,
-            Err(error) => return Self::error(&error, "download could not start"),
+            Err(error) => {
+                if starting {
+                    self.quick_requests.lock().await.remove(&payload.request_id);
+                }
+                return Self::error(&error, "download could not start");
+            }
         };
 
-        if !payload.request_id.is_empty() {
+        if starting {
             self.quick_requests
                 .lock()
                 .await
@@ -1634,9 +1665,4 @@ async fn create_job_from_probe(
 /// Free space on the volume that contains the given directory.
 fn free_space(context: &CoreContext, path: &std::path::Path) -> Option<u64> {
     context.shell.free_space(path)
-}
-
-/// Helper used by the UI to validate a relative path without the domain crate.
-pub fn validate_relative_path(value: &str) -> bool {
-    SafeRelativePath::new(value).is_ok()
 }

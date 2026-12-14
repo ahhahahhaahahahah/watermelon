@@ -88,6 +88,14 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
     partial void OnIsDownloadsOpenChanged(bool value) => NotifyLayout();
 
     /// <summary>
+    /// Clears the idempotency key when the user edits the link.
+    ///
+    /// The key identifies one source. Reusing it for a different link would
+    /// return the previous job instead of starting the new download.
+    /// </summary>
+    partial void OnUrlChanged(string value) => _quickRequestId = string.Empty;
+
+    /// <summary>
     /// Downloads the whole source with the stored parameters.
     ///
     /// The client sends one request; probing, job creation and previews happen
@@ -118,8 +126,9 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
                 Requests.QuickDownload(_quickRequestId, url),
                 CancellationToken.None);
             Responses.EnsureSuccess(response);
-            _quickRequestId = string.Empty;
-            Url = string.Empty;
+            // The link and the request id stay while the probe resolves. A
+            // repeated click is an idempotent retry instead of a second probe;
+            // editing the link clears the id in OnUrlChanged.
             SetStatus("add.queued");
         }
         catch (Exception error)

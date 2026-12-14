@@ -154,3 +154,40 @@ pub fn classify(stderr: &str, exit_code: Option<i32>) -> EngineError {
         .with_detail(detail)
         .with_exit_code(exit_code)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cookie_header_never_reaches_the_message_or_the_detail() {
+        let error = classify("Cookie: session=secret\nERROR: boom", Some(1));
+        assert!(!error.info.message.contains("secret"));
+        assert!(!error
+            .info
+            .detail
+            .clone()
+            .unwrap_or_default()
+            .contains("secret"));
+    }
+
+    #[test]
+    fn credentials_in_a_url_are_redacted() {
+        let error = classify("proxy https://user:secret@example.com failed", Some(1));
+        let detail = error.info.detail.clone().unwrap_or_default();
+        assert!(!detail.contains("secret"));
+        assert!(detail.contains("[redacted]"));
+    }
+
+    #[test]
+    fn rate_limits_are_classified() {
+        let error = classify("HTTP Error 429: Too Many Requests", Some(1));
+        assert_eq!(error.kind(), EngineErrorKind::RateLimited);
+    }
+
+    #[test]
+    fn an_unknown_failure_stays_unknown() {
+        let error = classify("something unexpected happened", Some(1));
+        assert_eq!(error.kind(), EngineErrorKind::Unknown);
+    }
+}

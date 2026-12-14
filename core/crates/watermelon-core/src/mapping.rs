@@ -3,13 +3,13 @@
 //! The UI never sees domain types. Every field is converted explicitly, so a
 //! domain change cannot silently alter the wire format.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use watermelon_domain::{
     AppSettings, Artifact, AudioFormat, CookieJar, CookieMode, CookieSettings, DownloadOptions,
-    Job, JobManifest, JobProgress, Language, LibraryEntry, LibraryEntryId, MediaItem,
-    NamingTemplates, NetworkSettings, OutputRootId, Profile, ProxyEndpoint, ProxyMode, ProxyScheme,
-    ProxySettings, Quality, Task, TaskProgress, ThemeMode, ToolchainRecord, UpdateStatus,
+    Job, JobProgress, Language, LibraryEntry, LibraryEntryId, MediaItem, NamingTemplates,
+    NetworkSettings, OutputRootId, Profile, ProxyEndpoint, ProxyMode, ProxyScheme, ProxySettings,
+    Quality, Task, TaskProgress, ThemeMode, ToolchainRecord, UpdateStatus,
 };
 use watermelon_ipc::proto::{
     probe_event_dto, ArtifactDto, CookieJarDto, CookieSelectionPatch, DownloadOptionsCatalogDto,
@@ -65,16 +65,43 @@ pub fn options_to_dto(options: &DownloadOptions) -> DownloadOptionsDto {
     }
 }
 
-pub fn options_from_dto(dto: &DownloadOptionsDto) -> DownloadOptions {
-    DownloadOptions {
-        quality: watermelon_domain::Quality::parse(&dto.quality).unwrap_or_default(),
+pub fn options_from_dto(
+    dto: &DownloadOptionsDto,
+) -> Result<DownloadOptions, watermelon_domain::DomainError> {
+    let quality = if dto.quality.trim().is_empty() {
+        Quality::Best
+    } else {
+        Quality::parse(dto.quality.trim()).ok_or_else(|| invalid_option("quality", &dto.quality))?
+    };
+    let container = if dto.container.trim().is_empty() {
+        None
+    } else {
+        Some(
+            watermelon_domain::Container::parse(dto.container.trim())
+                .ok_or_else(|| invalid_option("container", &dto.container))?,
+        )
+    };
+    let audio_format = if dto.audio_format.trim().is_empty() {
+        AudioFormat::default()
+    } else {
+        AudioFormat::parse(dto.audio_format.trim())
+            .ok_or_else(|| invalid_option("audio_format", &dto.audio_format))?
+    };
+    let sponsorblock = match dto.sponsorblock.trim() {
+        "" | "disabled" => watermelon_domain::SponsorBlockMode::Disabled,
+        "mark" => watermelon_domain::SponsorBlockMode::Mark,
+        "remove" => watermelon_domain::SponsorBlockMode::Remove,
+        other => return Err(invalid_option("sponsorblock", other)),
+    };
+    Ok(DownloadOptions {
+        quality,
         format_id: if dto.format_id.is_empty() {
             None
         } else {
             Some(dto.format_id.clone())
         },
-        container: watermelon_domain::Container::parse(&dto.container),
-        audio_format: watermelon_domain::AudioFormat::parse(&dto.audio_format).unwrap_or_default(),
+        container,
+        audio_format,
         write_subs: dto.write_subs,
         sub_languages: if dto.sub_languages.is_empty() {
             vec!["en".to_string()]
@@ -86,11 +113,7 @@ pub fn options_from_dto(dto: &DownloadOptionsDto) -> DownloadOptions {
         embed_thumbnail: dto.embed_thumbnail,
         embed_metadata: dto.embed_metadata,
         embed_chapters: dto.embed_chapters,
-        sponsorblock: match dto.sponsorblock.as_str() {
-            "mark" => watermelon_domain::SponsorBlockMode::Mark,
-            "remove" => watermelon_domain::SponsorBlockMode::Remove,
-            _ => watermelon_domain::SponsorBlockMode::Disabled,
-        },
+        sponsorblock,
         rate_limit_kib: if dto.has_rate_limit {
             Some(dto.rate_limit_kib)
         } else {
@@ -104,6 +127,13 @@ pub fn options_from_dto(dto: &DownloadOptionsDto) -> DownloadOptions {
             split: dto.aria2c_split.max(1),
             min_split_size_mb: dto.aria2c_min_split_size_mb.max(1),
         },
+    })
+}
+
+fn invalid_option(field: &str, value: &str) -> watermelon_domain::DomainError {
+    watermelon_domain::DomainError::InvalidOption {
+        field: field.to_string(),
+        reason: format!("unknown value `{value}`"),
     }
 }
 
@@ -661,11 +691,50 @@ pub fn update_status_to_dto(status: &UpdateStatus) -> UpdateStatusDto {
     }
 }
 
-/// Converts a manifest to a map used by naming preview and diagnostics.
-pub fn manifest_titles(manifest: &JobManifest) -> BTreeMap<String, String> {
-    let mut result = BTreeMap::new();
-    for item in &manifest.items {
-        result.insert(item.index.to_string(), item.title.clone());
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use watermelon_ipc::proto::DownloadOptionsDto;
+
+    #[test]
+    fn an_empty_dto_maps_to_the_defaults() {
+        let options = options_from_dto(&DownloadOptionsDto::default()).expect("options");
+        assert_eq!(options.quality, Quality::Best);
+        assert_eq!(options.audio_format, AudioFormat::default());
+        assert_eq!(options.container, None);
+        assert_eq!(
+            options.sponsorblock,
+            watermelon_domain::SponsorBlockMode::Disabled
+        );
     }
-    result
+
+    #[test]
+    fn an_unknown_quality_is_rejected() {
+        let dto = DownloadOptionsDto {
+            quality: "bogus".to_string(),
+            ..DownloadOptionsDto::default()
+        };
+        assert!(options_from_dto(&dto).is_err());
+    }
+
+    #[test]
+    fn an_unknown_audio_format_is_rejected() {
+        let dto = DownloadOptionsDto {
+            audio_format: "aac".to_string(),
+            ..DownloadOptionsDto::default()
+        };
+        assert!(options_from_dto(&dto).is_err());
+    }
+
+    #[test]
+    fn a_known_height_is_preserved() {
+        let dto = DownloadOptionsDto {
+            quality: "720p".to_string(),
+            ..DownloadOptionsDto::default()
+        };
+        assert_eq!(
+            options_from_dto(&dto).expect("options").quality,
+            Quality::Height(720)
+        );
+    }
 }

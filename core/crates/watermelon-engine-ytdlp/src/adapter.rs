@@ -1,11 +1,10 @@
 //! yt-dlp adapter implementation.
 
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use serde_json::Value;
-use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use watermelon_domain::{
     Capability, CookieBrowser, EngineErrorKind, EngineHealth, EngineId, JobManifest, MediaItem,
@@ -233,12 +232,17 @@ impl Engine for YtDlpEngine {
 
         let line_sink: watermelon_ports::LineSink = Arc::new(move |stream, line| match stream {
             StreamKind::Stderr => {
-                if let Ok(mut tail) = tail_sink.try_lock() {
-                    if tail.len() == STDERR_TAIL_LINES {
-                        tail.pop_front();
-                    }
-                    tail.push_back(line);
+                // The lock is never held across an await here, so a short
+                // critical section keeps every stderr line instead of dropping
+                // the tail that classifies a failure.
+                let mut tail = match tail_sink.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                if tail.len() == STDERR_TAIL_LINES {
+                    tail.pop_front();
                 }
+                tail.push_back(line);
             }
             StreamKind::Stdout => {
                 let trimmed = line.trim();
@@ -248,19 +252,26 @@ impl Engine for YtDlpEngine {
                 let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
                     return;
                 };
-                let Ok(mut guard) = items_sink.try_lock() else {
-                    return;
+                let item = {
+                    let mut guard = match items_sink.lock() {
+                        Ok(guard) => guard,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    let index = guard.len() as u32;
+                    match probe::parse_entry(&value, index, &source_url, false) {
+                        Some(item) => {
+                            guard.push(item.clone());
+                            item
+                        }
+                        None => return,
+                    }
                 };
-                let index = guard.len() as u32;
-                if let Some(item) = probe::parse_entry(&value, index, &source_url, false) {
-                    guard.push(item.clone());
-                    let count = received_sink.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                    event_sink.emit(EngineEvent::ProbeItem {
-                        item,
-                        received: count,
-                        total_hint,
-                    });
-                }
+                let count = received_sink.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                event_sink.emit(EngineEvent::ProbeItem {
+                    item,
+                    received: count,
+                    total_hint,
+                });
             }
         });
 
@@ -273,17 +284,23 @@ impl Engine for YtDlpEngine {
             return Err(EngineError::canceled());
         }
         if result.exit_code != Some(0) {
-            let tail = stderr_tail
-                .lock()
-                .await
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("\n");
+            let tail = {
+                let tail = match stderr_tail.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                tail.iter().cloned().collect::<Vec<_>>().join("\n")
+            };
             return Err(error_map::classify(&tail, result.exit_code));
         }
 
-        let mut collected = items.lock().await.clone();
+        let mut collected = {
+            let items = match items.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            items.clone()
+        };
         if collected.is_empty() {
             if let Some(first) = container.first_entry {
                 if let Some(item) = probe::parse_entry(&first, 0, &request.source.display(), false)
@@ -339,12 +356,16 @@ impl Engine for YtDlpEngine {
                 progress::handle_line(&line, &progress_request, &progress_sink);
             }
             StreamKind::Stderr => {
-                if let Ok(mut tail) = tail_sink.try_lock() {
-                    if tail.len() == STDERR_TAIL_LINES {
-                        tail.pop_front();
-                    }
-                    tail.push_back(line.clone());
+                // Keep every line. A skipped lock would drop the tail that the
+                // classifier uses to tell a network error from a missing tool.
+                let mut tail = match tail_sink.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                if tail.len() == STDERR_TAIL_LINES {
+                    tail.pop_front();
                 }
+                tail.push_back(line);
             }
         });
 
@@ -357,13 +378,13 @@ impl Engine for YtDlpEngine {
             return Err(EngineError::canceled());
         }
         if result.exit_code != Some(0) {
-            let tail = stderr_tail
-                .lock()
-                .await
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("\n");
+            let tail = {
+                let tail = match stderr_tail.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                tail.iter().cloned().collect::<Vec<_>>().join("\n")
+            };
             return Err(error_map::classify(&tail, result.exit_code));
         }
 

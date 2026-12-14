@@ -28,6 +28,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private CancellationTokenSource? _lifetime;
     private string _bannerCode = string.Empty;
     private string _bannerDetail = string.Empty;
+    private bool _loaded;
 
     [ObservableProperty]
     private bool _isSettingsOpen;
@@ -74,6 +75,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             await _host.ConnectAsync(_lifetime.Token);
             await LoadAsync(_lifetime.Token);
+            _loaded = true;
             await CompleteUpdateAsync(_lifetime.Token);
         }
         catch (OperationCanceledException)
@@ -149,10 +151,33 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             if (connected)
             {
                 ClearBanner();
+                // The snapshot is refreshed before this event, but cookies and
+                // the update block are separate requests. Reloading them here
+                // makes a reconnect show the current state instead of the one
+                // from before the connection was lost.
+                if (_loaded)
+                {
+                    _ = ReloadAfterReconnectAsync();
+                }
                 return;
             }
             SetBanner("core.disconnected", Localizer.Instance["status.reconnecting"]);
         });
+    }
+
+    private async Task ReloadAfterReconnectAsync()
+    {
+        try
+        {
+            await Settings.LoadCookiesAsync();
+            await Settings.LoadSystemInfoAsync();
+            await RefreshUpdateStatusAsync(CancellationToken.None);
+        }
+        catch (Exception)
+        {
+            // The connection can drop again while these requests run. The next
+            // reconnect repeats the reload.
+        }
     }
 
     private void OnSnapshot(SnapshotDto snapshot)
@@ -168,6 +193,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         Add.Parameters.Apply(settings);
         Add.Parameters.ApplyOptionsCatalog(snapshot.OptionsCatalog);
         Add.Parameters.ApplyOutputRoot(snapshot.OutputRoot);
+        Add.Downloads.ApplySnapshot(snapshot.Tasks);
         _theme.Apply(settings.Theme);
         HasBanner = false;
         _bannerCode = string.Empty;
