@@ -12,11 +12,13 @@ mod install;
 mod manifest;
 mod paths;
 mod policy;
+mod progress;
 
 pub use health::HealthReport;
-pub use install::{
-    InstallProgress, InstalledToolchain, LatestVersions, ProgressSink, ResolvedToolchain,
-    ToolchainManager,
+pub use install::{InstalledToolchain, LatestVersions, ResolvedToolchain, ToolchainManager};
+pub use progress::{
+    InstallProgress, InstallProgressTracker, InstallStep, InstallStepSink, ProgressSink,
+    PROGRESS_SCALE,
 };
 pub use manifest::{
     ComponentKind, ComponentRole, ManifestComponent, ManifestPythonPackage, ManifestSignature,

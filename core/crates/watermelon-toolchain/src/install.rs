@@ -31,34 +31,13 @@ use crate::manifest::{
 };
 use crate::paths::{ToolchainLayout, ToolchainPathsResolver};
 use crate::policy::{normalize, GithubComponent, ToolchainPolicy};
+use crate::progress::{InstallStep, InstallStepSink};
 
 const MAX_COMPONENT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_RELEASE_HTML: u64 = 16 * 1024 * 1024;
 const MAX_CHECKSUM_BYTES: u64 = 1024 * 1024;
 const MAX_PYPI_JSON: u64 = 32 * 1024 * 1024;
 const PYPI_URL: &str = "https://pypi.org/pypi";
-
-#[derive(Debug, Clone)]
-pub enum InstallProgress {
-    /// Asking upstream channels for their newest release.
-    Resolving,
-    DownloadingComponent {
-        component: String,
-        downloaded: u64,
-        total: u64,
-    },
-    Extracting {
-        component: String,
-    },
-    CreatingVenv,
-    InstallingPackages,
-    HealthChecking,
-    Completed {
-        set_id: String,
-    },
-}
-
-pub type ProgressSink = Arc<dyn Fn(InstallProgress) + Send + Sync>;
 
 pub struct InstalledToolchain {
     pub record: ToolchainRecord,
@@ -176,9 +155,9 @@ impl ToolchainManager {
     pub async fn resolve_latest(
         &self,
         cancel: CancellationToken,
-        progress: ProgressSink,
+        progress: InstallStepSink,
     ) -> Result<ResolvedToolchain, String> {
-        progress(InstallProgress::Resolving);
+        progress(InstallStep::Resolving);
         let policy = ToolchainPolicy::load()?;
 
         let work = self.layout.work_dir();
@@ -190,7 +169,9 @@ impl ToolchainManager {
         std::fs::create_dir_all(&download_dir).map_err(|error| error.to_string())?;
 
         let mut components = Vec::new();
-        for component in policy.components() {
+        let policy_components = policy.components();
+        let component_count = policy_components.len();
+        for (index, component) in policy_components.iter().enumerate() {
             if cancel.is_cancelled() {
                 return Err("toolchain resolution canceled".to_string());
             }
@@ -203,8 +184,10 @@ impl ToolchainManager {
             let component_id = component.id.clone();
             let callback: watermelon_ports::DownloadProgress =
                 Arc::new(move |downloaded: u64, reported_total: u64| {
-                    progress_sink(InstallProgress::DownloadingComponent {
+                    progress_sink(InstallStep::DownloadingComponent {
                         component: component_id.clone(),
+                        index,
+                        count: component_count,
                         downloaded,
                         total: reported_total,
                     });
@@ -261,6 +244,7 @@ impl ToolchainManager {
             return Err("python executable is missing after extraction".to_string());
         }
 
+        progress(InstallStep::ResolvingPackages);
         let wheels = download_dir.join("wheels");
         std::fs::create_dir_all(&wheels).map_err(|error| error.to_string())?;
         let mut arguments: Vec<String> = vec![
@@ -377,7 +361,7 @@ impl ToolchainManager {
         &self,
         resolved: ResolvedToolchain,
         cancel: CancellationToken,
-        progress: ProgressSink,
+        progress: InstallStepSink,
     ) -> Result<InstalledToolchain, String> {
         let set_id = resolved.manifest.set_id.clone();
         let work = resolved.download_dir.parent().map(Path::to_path_buf);
@@ -397,7 +381,7 @@ impl ToolchainManager {
         &self,
         resolved: ResolvedToolchain,
         cancel: CancellationToken,
-        progress: ProgressSink,
+        progress: InstallStepSink,
     ) -> Result<InstalledToolchain, String> {
         let ResolvedToolchain {
             manifest,
@@ -414,12 +398,15 @@ impl ToolchainManager {
             .map_err(|error| error.to_string())?;
 
         let mut component_records = Vec::new();
-        for component in &manifest.components {
+        let component_count = manifest.components.len();
+        for (index, component) in manifest.components.iter().enumerate() {
             if cancel.is_cancelled() {
                 return Err("installation canceled".to_string());
             }
-            progress(InstallProgress::Extracting {
+            progress(InstallStep::Extracting {
                 component: component.id.clone(),
+                index,
+                count: component_count,
             });
             let archive = download_dir.join(&component.file);
             verify_file(&archive, &component.sha256).await?;
@@ -460,7 +447,7 @@ impl ToolchainManager {
         let python_dir = self.layout.component_dir(&set_id, &python_component.id);
         let python = python_dir.join(&python_component.executable);
 
-        progress(InstallProgress::CreatingVenv);
+        progress(InstallStep::CreatingVenv);
         let venv_dir = self.layout.venv_dir(&set_id);
         if venv_dir.exists() {
             std::fs::remove_dir_all(&venv_dir).map_err(|error| error.to_string())?;
@@ -483,7 +470,7 @@ impl ToolchainManager {
             return Err("venv python was not created".to_string());
         }
 
-        progress(InstallProgress::InstallingPackages);
+        progress(InstallStep::InstallingPackages);
         let wheels_dir = download_dir.join("wheels");
         let mut pip_args: Vec<String> = vec![
             "-m".to_string(),
@@ -523,7 +510,7 @@ impl ToolchainManager {
             .resolve(&set_id, &manifest)
             .ok_or_else(|| "installed toolchain is incomplete".to_string())?;
 
-        progress(InstallProgress::HealthChecking);
+        progress(InstallStep::HealthChecking);
         let checker = HealthChecker::new(self.process.clone());
         let health = checker.check(&paths, &self.data_dir).await;
 

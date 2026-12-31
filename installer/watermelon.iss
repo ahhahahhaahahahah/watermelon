@@ -208,12 +208,12 @@ end;
 
 /// Renders one progress line emitted by the daemon during tool installation.
 ///
-/// The daemon prints `WM_TOOLCHAIN|stage|component|downloaded|total` so the
-/// installer can show a real progress bar without duplicating the download and
-/// verification logic that the application uses for toolchain updates.
+/// The daemon prints `WM_TOOLCHAIN|stage|component|completed|total` using the
+/// same unified monotonic scale as the desktop application, so the installer
+/// shows a real single progress bar without duplicating the aggregation logic.
 procedure ToolchainLog(const Line: String; const Error, FirstLine: Boolean);
 var
-  Rest, Stage, Component, Downloaded, Total: String;
+  Rest, Stage, Component, Completed, Total: String;
   Done, Maximum: Int64;
 begin
   if Error then
@@ -223,11 +223,11 @@ begin
   Rest := Copy(Line, Length('WM_TOOLCHAIN|') + 1, Length(Line));
   Stage := NextField(Rest);
   Component := NextField(Rest);
-  Downloaded := NextField(Rest);
+  Completed := NextField(Rest);
   Total := NextField(Rest);
   if ToolchainPage = nil then
     Exit;
-  Done := StrToInt64Def(Downloaded, 0);
+  Done := StrToInt64Def(Completed, 0);
   Maximum := StrToInt64Def(Total, 0);
   if Maximum > 0 then
     ToolchainPage.SetProgress(Done, Maximum);
@@ -278,7 +278,7 @@ begin
     ToolchainPage := CreateOutputProgressPage(
       'Downloading tools',
       'Watermelon downloads Python, yt-dlp, FFmpeg, Deno and aria2 from their official releases.');
-    ToolchainPage.SetProgress(0, 100);
+    ToolchainPage.SetProgress(0, 1000);
     ToolchainPage.Show;
   end;
   try

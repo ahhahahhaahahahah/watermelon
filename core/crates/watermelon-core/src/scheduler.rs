@@ -168,7 +168,7 @@ impl Scheduler {
 
     async fn handle(&mut self, command: SchedulerCommand) {
         match command {
-            SchedulerCommand::Wake => {}
+            SchedulerCommand::Wake => self.tick().await,
             SchedulerCommand::PauseJob(job_id) => self.pause_job(job_id).await,
             SchedulerCommand::ResumeJob(job_id) => self.resume_job(job_id).await,
             SchedulerCommand::CancelJob(job_id) => self.cancel_job(job_id).await,
@@ -302,10 +302,17 @@ impl Scheduler {
                 .await
                 .map_err(|error| error.to_string())?;
 
-            // A card appears only after its preview attempt finished, so the
-            // attempt starts with the task instead of waiting for the interface
-            // to ask for it.
+            // Previews are interface state and start with the materialized task,
+            // so every task row exists before its thumbnail is ready.
             self.context.previews.ensure_all(&tasks, &manifest).await;
+            // Every materialized task enters the queue immediately. Pending
+            // playlist items must be visible before they reach a concurrency
+            // slot or finish their preview download.
+            for task in &tasks {
+                self.context
+                    .events
+                    .publish(CoreEvent::TaskChanged(task.clone()));
+            }
 
             self.context.progress.set_job_total(job.id, cursor.total);
 

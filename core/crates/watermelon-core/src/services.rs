@@ -8,7 +8,10 @@ use watermelon_domain::{
     VersionCompatibility,
 };
 use watermelon_ports::{CoreEvent, CoreWarning, LogEntry, LogLevel};
-use watermelon_toolchain::{normalize_package, InstallProgress, ProgressSink, ToolchainManifest};
+use watermelon_toolchain::{
+    normalize_package, InstallProgress, InstallProgressTracker, InstallStep, InstallStepSink,
+    ProgressSink, ToolchainManifest,
+};
 
 use crate::context::{CoreContext, ToolchainState};
 use crate::preview::PreviewState;
@@ -500,6 +503,17 @@ pub async fn install_toolchain(
         .try_lock()
         .map_err(|_| "toolchain.install_in_progress".to_string())?;
 
+    let tracker = std::sync::Arc::new(std::sync::Mutex::new(InstallProgressTracker::new()));
+    let progress_sink = progress.clone();
+    let tracker_handle = tracker.clone();
+    let raw: InstallStepSink = std::sync::Arc::new(move |step| {
+        let snapshot = match tracker_handle.lock() {
+            Ok(mut tracker) => tracker.update(step),
+            Err(_) => return,
+        };
+        progress_sink(snapshot);
+    });
+
     let active = context.toolchain_store.active().await.ok().flatten();
     let active_manifest = active
         .as_ref()
@@ -509,9 +523,9 @@ pub async fn install_toolchain(
         if let Some(manifest) = &active_manifest {
             match context.toolchain.latest_versions().await {
                 Ok(latest) if latest.changes(manifest).is_empty() => {
-                    progress(InstallProgress::HealthChecking);
+                    raw(InstallStep::HealthChecking);
                     let activated = activate_record(context, record.clone()).await?;
-                    progress(InstallProgress::Completed {
+                    raw(InstallStep::Completed {
                         set_id: activated.set_id.clone(),
                     });
                     return Ok(ToolchainInstallOutcome {
@@ -533,9 +547,9 @@ pub async fn install_toolchain(
                         )
                         .field("error", error),
                     );
-                    progress(InstallProgress::HealthChecking);
+                    raw(InstallStep::HealthChecking);
                     let activated = activate_record(context, record.clone()).await?;
-                    progress(InstallProgress::Completed {
+                    raw(InstallStep::Completed {
                         set_id: activated.set_id.clone(),
                     });
                     return Ok(ToolchainInstallOutcome {
@@ -550,7 +564,7 @@ pub async fn install_toolchain(
 
     let resolved = match context
         .toolchain
-        .resolve_latest(cancel.clone(), progress.clone())
+        .resolve_latest(cancel.clone(), raw.clone())
         .await
     {
         Ok(resolved) => resolved,
@@ -573,9 +587,9 @@ pub async fn install_toolchain(
         let changed = serde_json::from_str::<ToolchainManifest>(&record.manifest_json)
             .map(|manifest| changed_components(active_manifest.as_ref(), &manifest))
             .unwrap_or_default();
-        progress(InstallProgress::HealthChecking);
+        raw(InstallStep::HealthChecking);
         let activated = activate_record(context, record).await?;
-        progress(InstallProgress::Completed {
+        raw(InstallStep::Completed {
             set_id: activated.set_id.clone(),
         });
         return Ok(ToolchainInstallOutcome {
@@ -594,7 +608,7 @@ pub async fn install_toolchain(
     let changed = changed_components(active_manifest.as_ref(), &resolved.manifest);
     let installed = context
         .toolchain
-        .install_resolved(resolved, cancel, progress.clone())
+        .install_resolved(resolved, cancel, raw.clone())
         .await?;
 
     context
@@ -626,7 +640,7 @@ pub async fn install_toolchain(
         );
     }
 
-    progress(InstallProgress::Completed {
+    raw(InstallStep::Completed {
         set_id: installed.record.set_id.clone(),
     });
 
@@ -767,41 +781,22 @@ pub async fn toolchain_state_for(
     })
 }
 
-/// Converts an installation step into a core event.
+/// Converts a unified installation snapshot into a core event.
 pub fn install_progress_event(progress: InstallProgress) -> CoreEvent {
-    let (stage, component, downloaded, total, has_total, set_id) = match progress {
-        InstallProgress::Resolving => ("resolving", String::new(), 0, 0, false, String::new()),
-        InstallProgress::DownloadingComponent {
-            component,
-            downloaded,
-            total,
-        } => (
-            "downloading",
-            component,
-            downloaded,
-            total,
-            total > 0,
-            String::new(),
-        ),
-        InstallProgress::Extracting { component } => {
-            ("extracting", component, 0, 0, false, String::new())
-        }
-        InstallProgress::CreatingVenv => ("venv", String::new(), 0, 0, false, String::new()),
-        InstallProgress::InstallingPackages => {
-            ("packages", String::new(), 0, 0, false, String::new())
-        }
-        InstallProgress::HealthChecking => ("health", String::new(), 0, 0, false, String::new()),
-        InstallProgress::Completed { set_id } => ("completed", String::new(), 0, 0, false, set_id),
-    };
     CoreEvent::ToolchainInstallProgress {
-        stage: stage.to_string(),
-        component,
-        downloaded,
-        total,
-        has_total,
-        set_id,
-        error: None,
+        stage: progress.stage,
+        component: progress.component,
+        completed: progress.completed,
+        total: progress.total,
+        has_total: progress.has_total,
+        set_id: progress.set_id,
+        error: progress.error,
     }
+}
+
+/// Failure event for an installation pass that could not produce a snapshot.
+pub fn toolchain_install_failed_event(error: &str) -> CoreEvent {
+    install_progress_event(InstallProgress::failed(error))
 }
 
 /// Writes the marker the installer uses to skip a second download.
@@ -964,7 +959,7 @@ pub async fn active_jobs(context: &CoreContext) -> u64 {
                 .filter(|job| {
                     matches!(
                         job.state,
-                        JobState::Queued | JobState::Running | JobState::Paused
+                        JobState::Probing | JobState::Queued | JobState::Running | JobState::Paused
                     )
                 })
                 .count() as u64

@@ -242,6 +242,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
         updates.clone(),
         cancel.clone(),
     ));
+    api.resume_probing_jobs().await;
 
     let name = pipe_name(&data_dir);
     logger.log(
@@ -413,29 +414,19 @@ async fn stop_when_idle(
 /// explicitly. Keeping the core alive for such a job would make a quit from the
 /// tray wait for a job that is not going to move.
 fn job_keeps_core_alive(state: JobState) -> bool {
-    matches!(state, JobState::Queued | JobState::Running)
+    matches!(state, JobState::Probing | JobState::Queued | JobState::Running)
 }
 
 /// Prints one machine readable progress line for the installer.
 ///
-/// The installer parses `WM_TOOLCHAIN|stage|component|downloaded|total` and
-/// renders it as a progress bar. Keeping the format here means the installer
-/// does not need to know anything about the resolution steps.
+/// The core already normalized all component downloads into one monotonic
+/// scale. The installer parses `WM_TOOLCHAIN|stage|component|completed|total`
+/// and renders the same single progress bar the desktop uses.
 fn print_install_progress(progress: InstallProgress) {
-    let (stage, component, downloaded, total) = match progress {
-        InstallProgress::Resolving => ("resolving", String::new(), 0, 0),
-        InstallProgress::DownloadingComponent {
-            component,
-            downloaded,
-            total,
-        } => ("downloading", component, downloaded, total),
-        InstallProgress::Extracting { component } => ("extracting", component, 0, 0),
-        InstallProgress::CreatingVenv => ("venv", String::new(), 0, 0),
-        InstallProgress::InstallingPackages => ("packages", String::new(), 0, 0),
-        InstallProgress::HealthChecking => ("health", String::new(), 0, 0),
-        InstallProgress::Completed { set_id } => ("completed", set_id, 0, 0),
-    };
-    println!("WM_TOOLCHAIN|{stage}|{component}|{downloaded}|{total}");
+    println!(
+        "WM_TOOLCHAIN|{}|{}|{}|{}",
+        progress.stage, progress.component, progress.completed, progress.total
+    );
 }
 
 #[cfg(test)]

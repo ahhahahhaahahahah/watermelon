@@ -14,7 +14,7 @@ use watermelon_ports::StoreError;
 /// aside and recreated: the project is in closed development and does not
 /// migrate its schema, but an existing file is kept for inspection instead of
 /// being deleted.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 pub struct Database {
     connection: Mutex<Connection>,
@@ -99,6 +99,13 @@ CREATE TABLE IF NOT EXISTS job_manifests (
     job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
     payload BLOB NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS job_requests (
+    request_id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_job_requests_job ON job_requests(job_id);
 
 CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY,

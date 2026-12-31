@@ -66,6 +66,12 @@ fn deserialize<T: DeserializeOwned>(raw: &str) -> Result<T, StoreError> {
     serde_json::from_str(raw).map_err(serialization_error)
 }
 
+fn encode_manifest(manifest: &JobManifest) -> Result<Vec<u8>, StoreError> {
+    let manifest_json = serialize(manifest)?;
+    zstd::encode_all(manifest_json.as_bytes(), 3)
+        .map_err(|error| StoreError::Database(error.to_string()))
+}
+
 fn parse_id<T: std::str::FromStr>(raw: String) -> Result<T, rusqlite::Error>
 where
     T::Err: std::fmt::Display,
@@ -215,12 +221,19 @@ impl SqliteStore {
 #[async_trait]
 impl JobStore for SqliteStore {
     async fn insert_job(&self, job: &Job, manifest: &JobManifest) -> Result<(), StoreError> {
+        self.insert_job_with_request(job, manifest, None).await
+    }
+
+    async fn insert_job_with_request(
+        &self,
+        job: &Job,
+        manifest: &JobManifest,
+        request_id: Option<&str>,
+    ) -> Result<(), StoreError> {
         let source_json = serialize(&job.source)?;
         let options_json = serialize(&job.options)?;
         let naming_json = serialize(&job.naming)?;
-        let manifest_json = serialize(manifest)?;
-        let payload = zstd::encode_all(manifest_json.as_bytes(), 3)
-            .map_err(|error| StoreError::Database(error.to_string()))?;
+        let payload = encode_manifest(manifest)?;
         let mut connection = self.db.lock()?;
         let transaction = connection.transaction().map_err(db_error)?;
         transaction
@@ -233,7 +246,7 @@ impl JobStore for SqliteStore {
                     job.toolchain_set_id.map(|value| value.to_string()),
                     job.profile_id.map(|value| value.to_string()),
                     job.output_root_id.map(|value| value.to_string()),
-                    job.title,
+                    job.title.clone(),
                     job.state.as_str(),
                     options_json,
                     job.manifest_total as i64,
@@ -252,7 +265,98 @@ impl JobStore for SqliteStore {
                 params![job.id.to_string(), payload],
             )
             .map_err(db_error)?;
+        if let Some(request_id) = request_id.filter(|value| !value.is_empty()) {
+            transaction
+                .execute(
+                    "INSERT INTO job_requests (request_id, job_id) VALUES (?1, ?2)",
+                    params![request_id, job.id.to_string()],
+                )
+                .map_err(db_error)?;
+        }
         transaction.commit().map_err(db_error)
+    }
+
+    async fn find_job_by_request(&self, request_id: &str) -> Result<Option<Job>, StoreError> {
+        let connection = self.db.lock()?;
+        let raw: Option<String> = connection
+            .query_row(
+                "SELECT job_id FROM job_requests WHERE request_id = ?1",
+                params![request_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_error)?;
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        let id = raw.parse::<JobId>().map_err(|error| {
+            StoreError::Database(format!("invalid job id in job_requests: {error}"))
+        })?;
+        let sql = format!("SELECT {JOB_COLUMNS} FROM jobs WHERE id = ?1");
+        connection
+            .query_row(&sql, params![id.to_string()], job_from_row)
+            .optional()
+            .map_err(db_error)
+    }
+
+    async fn complete_probe(
+        &self,
+        job: &Job,
+        manifest: &JobManifest,
+    ) -> Result<bool, StoreError> {
+        let payload = encode_manifest(manifest)?;
+        let mut connection = self.db.lock()?;
+        let transaction = connection.transaction().map_err(db_error)?;
+        let changed = transaction
+            .execute(
+                "UPDATE jobs SET state = ?2, title = ?3, manifest_total = ?4, materialized_count = 0, updated_at = ?5, error_code = NULL, error_message = NULL WHERE id = ?1 AND state = 'probing'",
+                params![
+                    job.id.to_string(),
+                    job.state.as_str(),
+                    job.title.clone(),
+                    job.manifest_total as i64,
+                    job.updated_at.to_rfc3339(),
+                ],
+            )
+            .map_err(db_error)?;
+        if changed == 0 {
+            return Ok(false);
+        }
+        transaction
+            .execute(
+                "INSERT INTO job_manifests (job_id, payload) VALUES (?1, ?2) ON CONFLICT(job_id) DO UPDATE SET payload = excluded.payload",
+                params![job.id.to_string(), payload],
+            )
+            .map_err(db_error)?;
+        transaction.commit().map_err(db_error)?;
+        Ok(true)
+    }
+
+    async fn fail_probe(&self, job: &Job) -> Result<bool, StoreError> {
+        let connection = self.db.lock()?;
+        let changed = connection
+            .execute(
+                "UPDATE jobs SET state = ?2, updated_at = ?3, error_code = ?4, error_message = ?5 WHERE id = ?1 AND state = 'probing'",
+                params![
+                    job.id.to_string(),
+                    job.state.as_str(),
+                    job.updated_at.to_rfc3339(),
+                    job.error.as_ref().map(|error| error.code.clone()),
+                    job.error.as_ref().map(|error| error.message.clone()),
+                ],
+            )
+            .map_err(db_error)?;
+        Ok(changed > 0)
+    }
+
+    async fn probing_jobs(&self) -> Result<Vec<Job>, StoreError> {
+        let connection = self.db.lock()?;
+        let sql = format!(
+            "SELECT {JOB_COLUMNS} FROM jobs WHERE state = 'probing' ORDER BY created_at ASC"
+        );
+        let mut statement = connection.prepare(&sql).map_err(db_error)?;
+        let rows = statement.query_map([], job_from_row).map_err(db_error)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)
     }
 
     async fn update_job(&self, job: &Job) -> Result<(), StoreError> {

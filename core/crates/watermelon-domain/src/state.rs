@@ -77,7 +77,7 @@ impl JobState {
         use JobState::*;
         match self {
             Draft => matches!(next, Probing | Canceled),
-            Probing => matches!(next, Ready | Failed | Canceled),
+            Probing => matches!(next, Ready | Queued | Failed | Canceled),
             Ready => matches!(next, Queued | Canceled),
             // A job can settle before its first task starts: every item can be
             // skipped or fail on a missing output folder or toolchain.
@@ -101,8 +101,10 @@ impl JobState {
             ),
             Interrupted => matches!(next, Queued | Canceled | Failed),
             // A failed job can be retried by the user. The automatic settle
-            // path never performs this transition.
-            CompletedWithErrors | Failed => matches!(next, Queued),
+            // path never performs this transition. A job whose source never
+            // resolved returns to probing so the same admitted row can retry.
+            CompletedWithErrors => matches!(next, Queued),
+            Failed => matches!(next, Queued | Probing),
             Completed | Canceled => false,
         }
     }

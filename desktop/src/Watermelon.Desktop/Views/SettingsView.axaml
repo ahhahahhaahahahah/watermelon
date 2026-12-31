@@ -195,6 +195,12 @@
             </Button>
           </StackPanel>
           <TextBlock Text="{loc:Loc settings.update_hint}" Classes="caption" />
+          <StackPanel Spacing="6" IsVisible="{Binding IsToolchainInstalling}">
+            <TextBlock Text="{Binding ToolchainInstallStatus}" Classes="caption" />
+            <ProgressBar Minimum="0" Maximum="100"
+                         Value="{Binding ToolchainInstallProgress}"
+                         IsIndeterminate="{Binding IsToolchainProgressIndeterminate}" />
+          </StackPanel>
           <TextBlock Text="{Binding UpdateStatus}" Classes="caption"
                      IsVisible="{Binding UpdateStatus, Converter={StaticResource NotEmpty}}" />
         </StackPanel>

@@ -2,10 +2,33 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="Watermelon.Desktop.Views.BrandMark">
 
+  <UserControl.Styles>
+    <!-- The animation belongs to the mark itself. The layer owns an explicit
+         RotateTransform and a relative center origin, so the image turns around
+         its own middle regardless of the surrounding layout. -->
+    <Style Selector="Panel.spin">
+      <Style.Animations>
+        <Animation Duration="0:0:1.2" IterationCount="Infinite" Easing="LinearEasing">
+          <KeyFrame Cue="0%">
+            <Setter Property="RotateTransform.Angle" Value="0" />
+          </KeyFrame>
+          <KeyFrame Cue="100%">
+            <Setter Property="RotateTransform.Angle" Value="360" />
+          </KeyFrame>
+        </Animation>
+      </Style.Animations>
+    </Style>
+  </UserControl.Styles>
+
   <!-- The mark is the Noto Emoji watermelon, so the title, the window icon and
-       the tray share one asset. The caller sets the size and the viewbox scales
-       the artwork; the source is a single 512 pixel image. -->
-  <Viewbox Stretch="Uniform">
-    <Image Source="avares://Watermelon/Assets/watermelon.png" />
-  </Viewbox>
+       the tray share one asset. The layer keeps the rotation transform and the
+       viewbox scales the artwork; the source is a single 512 pixel image. -->
+  <Panel x:Name="MarkLayer" RenderTransformOrigin="50%,50%">
+    <Panel.RenderTransform>
+      <RotateTransform />
+    </Panel.RenderTransform>
+    <Viewbox Stretch="Uniform">
+      <Image Source="avares://Watermelon/Assets/watermelon.png" />
+    </Viewbox>
+  </Panel>
 </UserControl>

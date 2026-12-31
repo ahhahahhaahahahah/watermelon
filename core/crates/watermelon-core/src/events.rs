@@ -86,7 +86,7 @@ impl EventBus for DomainEventBus {
             CoreEvent::ToolchainInstallProgress {
                 stage,
                 component,
-                downloaded,
+                completed,
                 total,
                 has_total,
                 set_id,
@@ -97,7 +97,7 @@ impl EventBus for DomainEventBus {
                     watermelon_ipc::proto::ToolchainInstallProgressEvent {
                         stage,
                         component,
-                        downloaded,
+                        completed,
                         total,
                         has_total,
                         set_id,

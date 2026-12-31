@@ -4,8 +4,7 @@
 //! and application services, and returns a typed response. It never touches a
 //! process or the database directly; all work goes through the core services.
 
-use std::collections::{HashMap, VecDeque};
-use std::hash::Hash;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -15,9 +14,9 @@ use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio_util::sync::CancellationToken;
 use watermelon_application::{build_job, BuildJobParams};
 use watermelon_domain::{
-    render_path, AppSettings, CookieBrowser, CookieJarId, DownloadOptions, Job, JobId, JobSource,
-    JobState, LibraryEntry, LibraryEntryId, OutputRoot, OutputRootId, ProbeId, Profile, ProfileId,
-    Quality, SponsorBlockMode, Task, TaskId, TemplateContext,
+    render_path, AppSettings, CookieBrowser, CookieJarId, DownloadOptions, ErrorInfo, Job, JobId,
+    JobManifest, JobSource, JobState, LibraryEntry, LibraryEntryId, OutputRoot, OutputRootId,
+    ProbeId, Profile, ProfileId, Quality, SponsorBlockMode, Task, TaskId, TemplateContext,
 };
 use watermelon_ipc::proto::request;
 use watermelon_ipc::proto::{
@@ -28,7 +27,7 @@ use watermelon_ipc::proto::{
     TaskDto, TaskListDto, ToolchainListDto,
 };
 use watermelon_ipc::{CoreEventBus, RequestHandler};
-use watermelon_ports::{CoreEvent, CoreWarning, LogEntry, LogLevel};
+use watermelon_ports::{CoreEvent, LogEntry, LogLevel};
 use watermelon_toolchain::ToolchainManifest;
 
 use crate::context::CoreContext;
@@ -50,64 +49,10 @@ pub struct ApiService {
     bus: Arc<CoreEventBus>,
     updates: Arc<UpdateCoordinator>,
     shutdown: CancellationToken,
-    idempotency: Mutex<BoundedMap<String, JobId>>,
-    quick_requests: Arc<Mutex<BoundedMap<String, QuickState>>>,
+    /// Active source resolution for admitted jobs. The map lives in memory
+    /// because a probe is a process; the admitted job itself is durable.
+    admission_probes: Arc<Mutex<HashMap<JobId, ProbeId>>>,
     started_at: Instant,
-}
-
-/// State of one quick download request.
-#[derive(Debug, Clone, Copy)]
-enum QuickState {
-    /// The request key is reserved while the probe resolves. A repeated request
-    /// observes this state instead of starting a second probe.
-    Starting,
-    Probe(ProbeId),
-    Job(JobId),
-}
-
-/// Bounded insertion ordered map.
-///
-/// Idempotency keys live as long as the newest requests; the oldest entry is
-/// evicted when the capacity is reached, so a long running core cannot grow a
-/// map without limit.
-struct BoundedMap<K, V> {
-    order: VecDeque<K>,
-    entries: HashMap<K, V>,
-    capacity: usize,
-}
-
-impl<K, V> BoundedMap<K, V>
-where
-    K: Eq + Hash + Clone,
-{
-    fn new(capacity: usize) -> Self {
-        Self {
-            order: VecDeque::with_capacity(capacity),
-            entries: HashMap::with_capacity(capacity),
-            capacity,
-        }
-    }
-
-    fn get(&self, key: &K) -> Option<&V> {
-        self.entries.get(key)
-    }
-
-    fn insert(&mut self, key: K, value: V) {
-        if !self.entries.contains_key(&key) {
-            self.order.push_back(key.clone());
-        }
-        self.entries.insert(key, value);
-        while self.order.len() > self.capacity {
-            if let Some(oldest) = self.order.pop_front() {
-                self.entries.remove(&oldest);
-            }
-        }
-    }
-
-    fn remove(&mut self, key: &K) -> Option<V> {
-        self.order.retain(|item| item != key);
-        self.entries.remove(key)
-    }
 }
 
 impl ApiService {
@@ -126,8 +71,7 @@ impl ApiService {
             bus,
             updates,
             shutdown,
-            idempotency: Mutex::new(BoundedMap::new(1024)),
-            quick_requests: Arc::new(Mutex::new(BoundedMap::new(1024))),
+            admission_probes: Arc::new(Mutex::new(HashMap::new())),
             started_at: Instant::now(),
         }
     }
@@ -350,12 +294,14 @@ impl RequestHandler for ApiService {
                     .await
             }
             request::Kind::JobsCancel(payload) => {
+                if let Ok(id) = payload.job_id.parse::<JobId>() {
+                    self.cancel_admission(id).await;
+                }
                 self.job_command(payload.job_id, SchedulerCommand::CancelJob)
                     .await
             }
             request::Kind::JobsRetryFailed(payload) => {
-                self.job_command(payload.job_id, SchedulerCommand::RetryFailed)
-                    .await
+                self.jobs_retry_failed(payload.job_id).await
             }
             request::Kind::JobsRemove(payload) => self.jobs_remove(payload.job_id).await,
             request::Kind::TasksList(payload) => self.tasks_list(payload).await,
@@ -697,20 +643,17 @@ impl ApiService {
 
     async fn jobs_create(&self, payload: watermelon_ipc::proto::JobCreateRequest) -> Response {
         if !payload.request_id.is_empty() {
-            if let Some(existing) = self
-                .idempotency
-                .lock()
+            if let Ok(Some(job)) = self
+                .context
+                .store
+                .find_job_by_request(&payload.request_id)
                 .await
-                .get(&payload.request_id)
-                .copied()
             {
-                if let Ok(Some(job)) = self.context.store.get_job(existing).await {
-                    let progress = self.context.progress.get(job.id);
-                    return Self::ok(response::Kind::Job(mapping::job_to_dto(
-                        &job,
-                        progress.as_ref(),
-                    )));
-                }
+                let progress = self.context.progress.get(job.id);
+                return Self::ok(response::Kind::Job(mapping::job_to_dto(
+                    &job,
+                    progress.as_ref(),
+                )));
             }
         }
 
@@ -736,16 +679,11 @@ impl ApiService {
             options,
             &payload.title,
             &payload.selection,
+            &payload.request_id,
         )
         .await
         {
             Ok(job) => {
-                if !payload.request_id.is_empty() {
-                    self.idempotency
-                        .lock()
-                        .await
-                        .insert(payload.request_id, job.id);
-                }
                 let progress = self.context.progress.get(job.id);
                 Self::ok(response::Kind::Job(mapping::job_to_dto(
                     &job,
@@ -773,6 +711,41 @@ impl ApiService {
         }
     }
 
+    /// Retries failed work.
+    ///
+    /// A job that failed during source resolution has no tasks and no manifest.
+    /// Sending it to the scheduler would leave an empty queued job behind, so
+    /// it returns to probing and resolves its source again under the same job
+    /// id. A job with tasks uses the scheduler retry path.
+    async fn jobs_retry_failed(&self, job_id: String) -> Response {
+        let Ok(id) = job_id.parse::<JobId>() else {
+            return Self::error("request.invalid_id", "job id is malformed");
+        };
+        let job = match self.context.store.get_job(id).await {
+            Ok(Some(job)) => job,
+            Ok(None) => return Self::error("job.not_found", "job does not exist"),
+            Err(error) => return Self::error("store.error", error.to_string()),
+        };
+        if job.state == JobState::Failed && job.manifest_total == 0 {
+            let mut updated = job;
+            updated.state = JobState::Probing;
+            updated.error = None;
+            updated.updated_at = Utc::now();
+            if let Err(error) = self.context.store.update_job(&updated).await {
+                return Self::error("store.error", error.to_string());
+            }
+            self.context
+                .events
+                .publish(CoreEvent::JobChanged(updated.clone()));
+            let options = updated.options.clone();
+            if let Err((code, message)) = self.start_admission(updated.clone(), options).await {
+                fail_admission_with(&self.context, updated.id, &code, &message).await;
+            }
+            return Self::empty();
+        }
+        self.job_command(job_id, SchedulerCommand::RetryFailed).await
+    }
+
     /// Removes a job through the scheduler.
     ///
     /// The scheduler owns active runners, so it cancels them, deletes the job
@@ -782,6 +755,7 @@ impl ApiService {
         let Ok(id) = job_id.parse::<JobId>() else {
             return Self::error("request.invalid_id", "job id is malformed");
         };
+        self.cancel_admission(id).await;
         let (completion, result) = oneshot::channel();
         if self
             .scheduler
@@ -1069,15 +1043,7 @@ impl ApiService {
                     LogEntry::new(LogLevel::Error, "toolchain", "toolchain install failed")
                         .field("error", error.clone()),
                 );
-                events.publish(CoreEvent::ToolchainInstallProgress {
-                    stage: "failed".to_string(),
-                    component: String::new(),
-                    downloaded: 0,
-                    total: 0,
-                    has_total: false,
-                    set_id: String::new(),
-                    error: Some(error.clone()),
-                });
+                events.publish(services::toolchain_install_failed_event(&error));
                 Self::error("toolchain.install", error)
             }
         }
@@ -1420,8 +1386,10 @@ impl ApiService {
 
     /// Starts a download of the whole source with the default options.
     ///
-    /// The core probes the URL and creates the job itself, so the client sends
-    /// one request and never assembles a probe and a job by hand.
+    /// The job is admitted before probing, so the queue shows the item as soon
+    /// as the request is accepted. Probing resolves the source in the background
+    /// and either installs the manifest into the same job or marks that job
+    /// failed with the reason.
     async fn quick_download(&self, payload: QuickDownloadRequest) -> Response {
         let source = JobSource::Url {
             url: payload.url.trim().to_string(),
@@ -1429,134 +1397,250 @@ impl ApiService {
         if let Err(error) = source.validate() {
             return Self::error(error.code(), error.to_string());
         }
-
-        let mut starting = false;
-        if !payload.request_id.is_empty() {
-            let mut requests = self.quick_requests.lock().await;
-            if let Some(state) = requests.get(&payload.request_id).copied() {
-                match state {
-                    QuickState::Starting => {
-                        return Self::ok(response::Kind::QuickDownload(QuickDownloadStartedDto {
-                            probe_id: String::new(),
-                            job_id: String::new(),
-                        }));
-                    }
-                    QuickState::Probe(probe_id) => {
-                        return Self::ok(response::Kind::QuickDownload(QuickDownloadStartedDto {
-                            probe_id: probe_id.to_string(),
-                            job_id: String::new(),
-                        }));
-                    }
-                    QuickState::Job(job_id) => {
-                        if self
-                            .context
-                            .store
-                            .get_job(job_id)
-                            .await
-                            .ok()
-                            .flatten()
-                            .is_some()
-                        {
-                            return Self::ok(response::Kind::QuickDownload(
-                                QuickDownloadStartedDto {
-                                    probe_id: String::new(),
-                                    job_id: job_id.to_string(),
-                                },
-                            ));
-                        }
-                        // The card was removed. The old id must not suppress a
-                        // fresh download of the same link.
-                        requests.remove(&payload.request_id);
-                    }
-                }
+        let request_id = payload.request_id.trim();
+        if !request_id.is_empty() {
+            if let Ok(Some(existing)) = self.context.store.find_job_by_request(request_id).await {
+                self.context
+                    .events
+                    .publish(CoreEvent::JobChanged(existing.clone()));
+                return Self::ok(response::Kind::QuickDownload(QuickDownloadStartedDto {
+                    job_id: existing.id.to_string(),
+                }));
             }
-            // Reserve the key before the probe starts. A second request with the
-            // same id must not start a second probe while the first one is still
-            // resolving.
-            requests.insert(payload.request_id.clone(), QuickState::Starting);
-            starting = true;
         }
 
-        // The settings page owns the quick download defaults. The core builds
-        // the options once and uses the same set for the probe and the job, so
-        // the two phases cannot disagree about quality or sponsor removal.
-        let options = quick_download_options(&self.context.settings_snapshot().await);
-        let (probe_id, completion) = match self.probes.start_for_job(source, options.clone()).await
-        {
-            Ok(started) => started,
-            Err(error) => {
-                if starting {
-                    self.quick_requests.lock().await.remove(&payload.request_id);
-                }
-                return Self::error(&error, "download could not start");
-            }
+        let settings = self.context.settings_snapshot().await;
+        let options = quick_download_options(&settings);
+        if let Err(error) = options.validate() {
+            return Self::error(error.code(), error.to_string());
+        }
+        let profile = match services::default_profile(&self.context).await {
+            Ok(profile) => profile,
+            Err(error) => return Self::error("profile.error", error),
+        };
+        if let Err(error) = profile.naming.validate() {
+            return Self::error(error.code(), error.to_string());
+        }
+        let toolchain = self.context.active_toolchain().await;
+        let capabilities = toolchain
+            .as_ref()
+            .map(|state| state.capabilities.clone())
+            .unwrap_or_default();
+        let Some(engine) = self.context.engines.resolve_for(None, &capabilities) else {
+            return Self::error("engine.not_available", "no engine is available");
         };
 
-        if starting {
-            self.quick_requests
-                .lock()
-                .await
-                .insert(payload.request_id.clone(), QuickState::Probe(probe_id));
-        }
+        let engine_id = engine.descriptor().id.clone();
+        let toolchain_set_id = toolchain
+            .as_ref()
+            .and_then(|state| state.set_id.parse().ok());
+        let title = source.display();
+        let mut job = Job::new(
+            source,
+            engine_id,
+            toolchain_set_id,
+            Some(profile.id),
+            settings.output_root,
+            title,
+            options.clone(),
+            profile.naming.clone(),
+            0,
+            Utc::now(),
+        );
+        job.state = JobState::Probing;
 
-        let context = self.context.clone();
-        let scheduler = self.scheduler.clone();
-        let requests = self.quick_requests.clone();
-        let request_id = payload.request_id;
-        tokio::spawn(async move {
-            let outcome = match completion.await {
-                Ok(outcome) => outcome,
-                Err(_) => {
-                    if !request_id.is_empty() {
-                        requests.lock().await.remove(&request_id);
-                    }
-                    return;
-                }
-            };
-            match outcome {
-                Ok(session) => {
-                    match create_job_from_probe(
-                        &context,
-                        &scheduler,
-                        &session,
-                        "",
-                        Some(options),
-                        "",
-                        &[],
-                    )
-                    .await
-                    {
-                        Ok(job) => {
-                            if !request_id.is_empty() {
-                                requests
-                                    .lock()
-                                    .await
-                                    .insert(request_id, QuickState::Job(job.id));
-                            }
-                        }
-                        Err((code, message)) => {
-                            if !request_id.is_empty() {
-                                requests.lock().await.remove(&request_id);
-                            }
-                            context
-                                .events
-                                .publish(CoreEvent::Warning(CoreWarning { code, message }));
-                        }
-                    }
-                }
-                Err(warning) => {
-                    if !request_id.is_empty() {
-                        requests.lock().await.remove(&request_id);
-                    }
-                    context.events.publish(CoreEvent::Warning(warning));
+        let manifest = JobManifest::empty();
+        let binding = (!request_id.is_empty()).then_some(request_id);
+        if let Err(error) = self
+            .context
+            .store
+            .insert_job_with_request(&job, &manifest, binding)
+            .await
+        {
+            if !request_id.is_empty() {
+                if let Ok(Some(existing)) =
+                    self.context.store.find_job_by_request(request_id).await
+                {
+                    self.context
+                        .events
+                        .publish(CoreEvent::JobChanged(existing.clone()));
+                    return Self::ok(response::Kind::QuickDownload(QuickDownloadStartedDto {
+                        job_id: existing.id.to_string(),
+                    }));
                 }
             }
-        });
+            return Self::error("store.error", error.to_string());
+        }
 
+        self.context
+            .events
+            .publish(CoreEvent::JobChanged(job.clone()));
+        if let Err((code, message)) = self.start_admission(job.clone(), options).await {
+            fail_admission_with(&self.context, job.id, &code, &message).await;
+        }
         Self::ok(response::Kind::QuickDownload(QuickDownloadStartedDto {
-            probe_id: probe_id.to_string(),
-            job_id: String::new(),
+            job_id: job.id.to_string(),
         }))
+    }
+
+    /// Starts source resolution for an admitted job.
+    async fn start_admission(
+        &self,
+        job: Job,
+        options: DownloadOptions,
+    ) -> Result<(), (String, String)> {
+        let (probe_id, completion) = self
+            .probes
+            .start_for_job(job.source.clone(), options)
+            .await
+            .map_err(|error| ("probe.start_failed".to_string(), error))?;
+        self.admission_probes.lock().await.insert(job.id, probe_id);
+        let context = self.context.clone();
+        let scheduler = self.scheduler.clone();
+        let admission_probes = self.admission_probes.clone();
+        let job_id = job.id;
+        tokio::spawn(async move {
+            let outcome = completion.await;
+            match outcome {
+                Ok(Ok(session)) => {
+                    let profile = match services::default_profile(&context).await {
+                        Ok(profile) => profile,
+                        Err(error) => {
+                            if admission_probes.lock().await.get(&job_id) == Some(&probe_id) {
+                                fail_admission_with(&context, job_id, "profile.error", &error)
+                                    .await;
+                            }
+                            let mut probes = admission_probes.lock().await;
+                            if probes.get(&job_id) == Some(&probe_id) {
+                                probes.remove(&job_id);
+                            }
+                            return;
+                        }
+                    };
+                    let now = Utc::now();
+                    let draft = build_job(BuildJobParams {
+                        source: session.source.clone(),
+                        engine_id: session.engine_id.clone(),
+                        toolchain_set_id: session
+                            .toolchain_set_id
+                            .as_deref()
+                            .and_then(|value| value.parse().ok()),
+                        profile: &profile,
+                        options: job.options.clone(),
+                        output_root_id: job.output_root_id,
+                        title: session.title.clone(),
+                        probe_manifest: &session.manifest,
+                        selection: &[],
+                        now,
+                    });
+                    match draft {
+                        Ok(draft) => {
+                            let mut updated = job.clone();
+                            updated.engine_id = session.engine_id.clone();
+                            updated.toolchain_set_id = session
+                                .toolchain_set_id
+                                .as_deref()
+                                .and_then(|value| value.parse().ok());
+                            updated.title = draft.job.title.clone();
+                            updated.state = JobState::Queued;
+                            updated.manifest_total = draft.manifest.total;
+                            updated.updated_at = now;
+                            updated.error = None;
+                            match context.store.complete_probe(&updated, &draft.manifest).await {
+                                Ok(true) => {
+                                    context
+                                        .progress
+                                        .set_job_total(updated.id, updated.manifest_total);
+                                    context.events.publish(CoreEvent::JobChanged(updated));
+                                    let _ = scheduler.send(SchedulerCommand::Wake).await;
+                                }
+                                Ok(false) => {}
+                                Err(error) => {
+                                    if admission_probes.lock().await.get(&job_id) == Some(&probe_id)
+                                    {
+                                        fail_admission_with(
+                                            &context,
+                                            job_id,
+                                            "store.error",
+                                            &error.to_string(),
+                                        )
+                                        .await;
+                                    }
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            if admission_probes.lock().await.get(&job_id) == Some(&probe_id) {
+                                fail_admission_with(
+                                    &context,
+                                    job_id,
+                                    error.code(),
+                                    &error.to_string(),
+                                )
+                                .await;
+                            }
+                        }
+                    }
+                }
+                Ok(Err(warning)) => {
+                    if admission_probes.lock().await.get(&job_id) == Some(&probe_id) {
+                        fail_admission_with(&context, job_id, &warning.code, &warning.message)
+                            .await;
+                    }
+                }
+                Err(_) => {}
+            }
+            let mut probes = admission_probes.lock().await;
+            if probes.get(&job_id) == Some(&probe_id) {
+                probes.remove(&job_id);
+            }
+        });
+        Ok(())
+    }
+
+    /// Cancels source resolution for a job the user removed or cancelled.
+    async fn cancel_admission(&self, job_id: JobId) {
+        if let Some(probe_id) = self.admission_probes.lock().await.remove(&job_id) {
+            self.probes.cancel(probe_id).await;
+        }
+    }
+
+    /// Restarts source resolution for admitted jobs left probing by a restart.
+    pub async fn resume_probing_jobs(&self) {
+        let jobs = self.context.store.probing_jobs().await.unwrap_or_default();
+        for job in jobs {
+            if self.admission_probes.lock().await.contains_key(&job.id) {
+                continue;
+            }
+            let options = job.options.clone();
+            if let Err((code, message)) = self.start_admission(job.clone(), options).await {
+                fail_admission_with(&self.context, job.id, &code, &message).await;
+            }
+        }
+    }
+}
+
+/// Marks an admitted job failed while it is still resolving its source.
+async fn fail_admission_with(
+    context: &Arc<CoreContext>,
+    job_id: JobId,
+    code: &str,
+    message: &str,
+) {
+    let Ok(Some(mut job)) = context.store.get_job(job_id).await else {
+        return;
+    };
+    if job.state != JobState::Probing {
+        return;
+    }
+    job.state = JobState::Failed;
+    job.error = Some(ErrorInfo {
+        code: code.to_string(),
+        message: message.to_string(),
+    });
+    job.updated_at = Utc::now();
+    if matches!(context.store.fail_probe(&job).await, Ok(true)) {
+        context.events.publish(CoreEvent::JobChanged(job));
     }
 }
 
@@ -1618,6 +1702,7 @@ async fn create_job_from_probe(
     options: Option<DownloadOptions>,
     title: &str,
     selection: &[u32],
+    request_id: &str,
 ) -> Result<Job, (String, String)> {
     let profile: Profile = if profile_id.is_empty() {
         services::default_profile(context)
@@ -1672,7 +1757,7 @@ async fn create_job_from_probe(
 
     context
         .store
-        .insert_job(&job, &draft.manifest)
+        .insert_job_with_request(&job, &draft.manifest, Some(request_id))
         .await
         .map_err(|error| ("store.error".to_string(), error.to_string()))?;
     context.progress.set_job_total(job.id, draft.manifest.total);

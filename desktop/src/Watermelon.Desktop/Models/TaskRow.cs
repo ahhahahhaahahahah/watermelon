@@ -24,7 +24,6 @@ public sealed partial class TaskRow : ObservableObject, IDisposable
     private string _errorCode = string.Empty;
     private string _errorDetail = string.Empty;
     private string _requestedPreview = string.Empty;
-    private bool _previewFailed;
     private bool _disposed;
 
     [ObservableProperty]
@@ -44,9 +43,6 @@ public sealed partial class TaskRow : ObservableObject, IDisposable
 
     [ObservableProperty]
     private string _liveDetail = string.Empty;
-
-    [ObservableProperty]
-    private bool _previewReady;
 
     [ObservableProperty]
     private string _thumbnailPath = string.Empty;
@@ -77,9 +73,8 @@ public sealed partial class TaskRow : ObservableObject, IDisposable
     /// <summary>True when the preview image is decoded and ready to draw.</summary>
     public bool HasPreview => Preview is not null;
 
-    /// <summary>True when the attempt finished without an image.</summary>
-    public bool ShowPlaceholder => PreviewReady && Preview is null
-        && (string.IsNullOrEmpty(ThumbnailPath) || _previewFailed);
+    /// <summary>True while the card has no image to draw yet.</summary>
+    public bool ShowPlaceholder => Preview is null;
 
     /// <summary>Open, reveal and drag act on a finished file only.</summary>
     public bool CanOpen => State == "completed"
@@ -141,7 +136,6 @@ public sealed partial class TaskRow : ObservableObject, IDisposable
         }
         Title = string.IsNullOrWhiteSpace(dto.Title) ? dto.Url : dto.Title;
         State = dto.State;
-        PreviewReady = dto.PreviewReady;
         if (!string.IsNullOrEmpty(dto.LibraryEntryId))
         {
             LibraryEntryId = dto.LibraryEntryId;
@@ -240,7 +234,7 @@ public sealed partial class TaskRow : ObservableObject, IDisposable
     {
         if (string.IsNullOrEmpty(path))
         {
-            ReplacePreview(null, false);
+            ReplacePreview(null);
             NotifyPreview();
             return;
         }
@@ -280,16 +274,15 @@ public sealed partial class TaskRow : ObservableObject, IDisposable
                 bitmap = null;
             }
         }
-        ReplacePreview(bitmap, bitmap is null);
+        ReplacePreview(bitmap);
         NotifyPreview();
     }
 
     /// <summary>Replaces the owned bitmap and releases the previous one.</summary>
-    private void ReplacePreview(Bitmap? bitmap, bool failed)
+    private void ReplacePreview(Bitmap? bitmap)
     {
         var previous = Preview;
         Preview = bitmap;
-        _previewFailed = failed;
         if (previous is not null && !ReferenceEquals(previous, bitmap))
         {
             previous.Dispose();
@@ -336,6 +329,6 @@ public sealed partial class TaskRow : ObservableObject, IDisposable
         }
         _disposed = true;
         _requestedPreview = string.Empty;
-        ReplacePreview(null, false);
+        ReplacePreview(null);
     }
 }

@@ -22,14 +22,8 @@ namespace Watermelon.Desktop.ViewModels;
 /// </summary>
 public sealed partial class AddViewModel : ViewModelBase, IDisposable
 {
-    /// <summary>How long the queued confirmation stays on the page.</summary>
-    private static readonly TimeSpan QueuedStatusLifetime = TimeSpan.FromSeconds(5);
-
     private readonly CoreHostService _host;
     private string _quickRequestId = string.Empty;
-    private string _statusKey = string.Empty;
-    private object[] _statusArgs = Array.Empty<object>();
-    private CancellationTokenSource? _statusTimer;
     private string _errorCode = string.Empty;
     private string _errorDetail = string.Empty;
 
@@ -44,9 +38,6 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty]
     private string _error = string.Empty;
-
-    [ObservableProperty]
-    private string _status = string.Empty;
 
     public AddViewModel(CoreHostService host)
     {
@@ -115,7 +106,6 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
         }
         IsQuickStarting = true;
         ClearError();
-        SetStatus("add.preparing");
         try
         {
             if (string.IsNullOrEmpty(_quickRequestId))
@@ -126,15 +116,13 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
                 Requests.QuickDownload(_quickRequestId, url),
                 CancellationToken.None);
             Responses.EnsureSuccess(response);
-            // The link and the request id stay while the probe resolves. A
-            // repeated click is an idempotent retry instead of a second probe;
-            // editing the link clears the id in OnUrlChanged.
-            SetStatus("add.queued");
+            // The job is admitted before its source is resolved, so the field is
+            // cleared at once; the queue row already carries the link.
+            Url = string.Empty;
         }
         catch (Exception error)
         {
             SetError(error);
-            ClearStatus();
         }
         finally
         {
@@ -159,7 +147,6 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
     {
         Downloads.RefreshLocalization();
         Parameters.RefreshLocalization();
-        Status = RenderStatus();
         if (_errorCode.Length > 0)
         {
             Error = ErrorMessage.ForCode(_errorCode, _errorDetail);
@@ -201,73 +188,6 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(IsComposerCentered));
     }
 
-    /// <summary>Shows a translated status line and remembers its key.</summary>
-    private void SetStatus(string key, params object[] arguments)
-    {
-        _statusKey = key;
-        _statusArgs = arguments;
-        Status = RenderStatus();
-        if (key != "add.queued")
-        {
-            return;
-        }
-        _statusTimer?.Cancel();
-        _statusTimer?.Dispose();
-        _statusTimer = new CancellationTokenSource();
-        _ = ClearQueuedStatusAsync(_statusTimer.Token);
-    }
-
-    private string RenderStatus()
-    {
-        if (_statusKey.Length == 0)
-        {
-            return string.Empty;
-        }
-        return _statusArgs.Length == 0
-            ? Localizer.Instance[_statusKey]
-            : Localizer.Instance.Format(_statusKey, _statusArgs);
-    }
-
-    /// <summary>
-    /// Removes the queued confirmation after its lifetime.
-    ///
-    /// The timer is cancelled by a new status, a failure or page disposal, so a
-    /// late tick can never clear a newer message.
-    /// </summary>
-    private async Task ClearQueuedStatusAsync(CancellationToken token)
-    {
-        try
-        {
-            await Task.Delay(QueuedStatusLifetime, token);
-        }
-        catch (OperationCanceledException)
-        {
-            return;
-        }
-        if (token.IsCancellationRequested)
-        {
-            return;
-        }
-        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-        {
-            if (_statusKey != "add.queued")
-            {
-                return;
-            }
-            _statusKey = string.Empty;
-            _statusArgs = Array.Empty<object>();
-            Status = string.Empty;
-        });
-    }
-
-    private void ClearStatus()
-    {
-        _statusTimer?.Cancel();
-        _statusKey = string.Empty;
-        _statusArgs = Array.Empty<object>();
-        Status = string.Empty;
-    }
-
     private void SetError(Exception error)
     {
         Error = ErrorMessage.Describe(error);
@@ -284,9 +204,6 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
 
     public void Dispose()
     {
-        _statusTimer?.Cancel();
-        _statusTimer?.Dispose();
-        _statusTimer = null;
         Downloads.PropertyChanged -= OnDownloadsPropertyChanged;
         Parameters.PropertyChanged -= OnParametersPropertyChanged;
         Downloads.Dispose();

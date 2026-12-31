@@ -390,15 +390,15 @@ async fn run(arguments: Arguments) -> Result<(), String> {
                 },
             )
             .await?;
-            let existing_job = match &response.kind {
+            let job_id = match &response.kind {
                 Some(watermelon_ipc::proto::response::Kind::QuickDownload(started)) => {
-                    !started.job_id.is_empty()
+                    started.job_id.clone()
                 }
-                _ => false,
+                _ => String::new(),
             };
             render(response)?;
-            if !existing_job {
-                wait_quick_job(&mut events).await?;
+            if !job_id.is_empty() {
+                wait_quick_job(&mut events, &job_id).await?;
             }
         }
         Command::Output => render(
@@ -808,12 +808,14 @@ fn download_options(quality: Quality, audio_format: &str, no_ads: bool) -> Downl
     }
 }
 
-/// Waits for the job a quick download creates.
+/// Waits until the admitted job leaves source resolution.
 ///
-/// The core probes the URL and creates the job itself, so the first job change
-/// after the request is the result of that request.
+/// A quick download creates its job before probing, so the first job change is
+/// the admission itself. Only the returned job id is observed, which keeps
+/// concurrent clients from consuming each other's events.
 async fn wait_quick_job(
     events: &mut tokio::sync::broadcast::Receiver<watermelon_ipc::proto::Event>,
+    job_id: &str,
 ) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
     loop {
@@ -824,10 +826,27 @@ async fn wait_quick_job(
         match tokio::time::timeout(remaining, events.recv()).await {
             Ok(Ok(event)) => match event.kind {
                 Some(event::Kind::JobChanged(change)) => {
-                    if let Some(job) = change.job {
-                        println!("{}  {}  {}", job.id, job.state, job.title);
-                        return Ok(());
+                    let Some(job) = change.job else {
+                        continue;
+                    };
+                    if job.id != job_id || job.state == "probing" {
+                        continue;
                     }
+                    println!("{}  {}  {}", job.id, job.state, job.title);
+                    if job.state == "failed" {
+                        let detail = job
+                            .error
+                            .map(|error| {
+                                if error.message.is_empty() {
+                                    error.code
+                                } else {
+                                    format!("{}: {}", error.code, error.message)
+                                }
+                            })
+                            .unwrap_or_else(|| "source resolution failed".to_string());
+                        return Err(detail);
+                    }
+                    return Ok(());
                 }
                 Some(event::Kind::Warning(warning)) => {
                     return Err(format!("{}: {}", warning.code, warning.message));
@@ -1185,11 +1204,7 @@ fn render(response: Response) -> Result<(), String> {
             Ok(())
         }
         Some(watermelon_ipc::proto::response::Kind::QuickDownload(started)) => {
-            if started.job_id.is_empty() {
-                println!("probe {}", started.probe_id);
-            } else {
-                println!("job {}", started.job_id);
-            }
+            println!("job {}", started.job_id);
             Ok(())
         }
         Some(watermelon_ipc::proto::response::Kind::Tools(list)) => {

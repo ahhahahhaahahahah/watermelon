@@ -46,6 +46,14 @@ pub struct FinalizePlan {
 #[async_trait]
 pub trait JobStore: Send + Sync {
     async fn insert_job(&self, job: &Job, manifest: &JobManifest) -> Result<(), StoreError>;
+    /// Inserts a job and binds a client request key in the same transaction.
+    async fn insert_job_with_request(
+        &self,
+        job: &Job,
+        manifest: &JobManifest,
+        request_id: Option<&str>,
+    ) -> Result<(), StoreError>;
+    async fn find_job_by_request(&self, request_id: &str) -> Result<Option<Job>, StoreError>;
     async fn update_job(&self, job: &Job) -> Result<(), StoreError>;
     async fn get_job(&self, id: JobId) -> Result<Option<Job>, StoreError>;
     async fn list_jobs(&self, limit: u32) -> Result<Vec<Job>, StoreError>;
@@ -53,6 +61,20 @@ pub trait JobStore: Send + Sync {
     async fn jobs_for_materialization(&self) -> Result<Vec<MaterializationCursor>, StoreError>;
     async fn delete_job(&self, id: JobId) -> Result<(), StoreError>;
     async fn count_tasks(&self, job: JobId, states: &[TaskState]) -> Result<u64, StoreError>;
+    /// Moves a probing job to queued and installs the resolved manifest.
+    ///
+    /// The state guard makes completion idempotent and prevents a late probe
+    /// from resurrecting a job removed by the user.
+    async fn complete_probe(
+        &self,
+        job: &Job,
+        manifest: &JobManifest,
+    ) -> Result<bool, StoreError>;
+    /// Marks a probing job failed. Returns false when the job is gone or no
+    /// longer probing.
+    async fn fail_probe(&self, job: &Job) -> Result<bool, StoreError>;
+    /// Jobs that were admitted and still need source resolution.
+    async fn probing_jobs(&self) -> Result<Vec<Job>, StoreError>;
 }
 
 #[async_trait]

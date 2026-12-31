@@ -104,6 +104,18 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     private bool _isCheckingUpdates;
 
     [ObservableProperty]
+    private bool _isToolchainInstalling;
+
+    [ObservableProperty]
+    private string _toolchainInstallStatus = string.Empty;
+
+    [ObservableProperty]
+    private double _toolchainInstallProgress;
+
+    [ObservableProperty]
+    private bool _isToolchainProgressIndeterminate;
+
+    [ObservableProperty]
     private string _installedVersion = string.Empty;
 
     [ObservableProperty]
@@ -711,6 +723,46 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>
+    /// Renders the unified toolchain progress pushed by the core.
+    ///
+    /// The core already normalized every component download and post-processing
+    /// phase into one monotonic scale, so the page only converts the ratio to a
+    /// percentage and never restarts the bar for a new component.
+    /// </summary>
+    public void ApplyToolchainProgress(ToolchainInstallProgressEvent progress)
+    {
+        if (progress is null)
+        {
+            return;
+        }
+        var completed = progress.Stage == "completed";
+        var failed = progress.Stage == "failed";
+        IsToolchainInstalling = !completed;
+        IsToolchainProgressIndeterminate = !progress.HasTotal || progress.Total == 0;
+        ToolchainInstallProgress = progress.HasTotal && progress.Total > 0
+            ? Math.Clamp(progress.Completed * 100.0 / progress.Total, 0, 100)
+            : 0;
+        if (failed)
+        {
+            ToolchainInstallStatus = ErrorMessage.ForCode("toolchain.install");
+        }
+        else if (completed)
+        {
+            ToolchainInstallStatus = string.Empty;
+        }
+        else
+        {
+            var detail = string.IsNullOrEmpty(progress.Component)
+                ? progress.Stage
+                : progress.Component;
+            ToolchainInstallStatus = Localizer.Instance.Format(
+                "settings.update_tools_progress",
+                detail);
+        }
+        RenderUpdate();
+    }
+
+    /// <summary>
     /// Renders the update block.
     ///
     /// The installed version is always the first line, so the block answers
@@ -721,8 +773,9 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     private void RenderUpdate()
     {
         var status = _lastUpdate;
-        IsCheckingUpdates = status is not null && status.State is "checking"
-            or "downloading_application" or "installing_toolchain" or "restarting";
+        IsCheckingUpdates = IsToolchainInstalling
+            || (status is not null && status.State is "checking"
+                or "downloading_application" or "installing_toolchain" or "restarting");
 
         var parts = new List<string>();
         if (!string.IsNullOrEmpty(InstalledVersion))

@@ -400,9 +400,8 @@ message ProbeStartedDto {
 }
 
 message QuickDownloadStartedDto {
-  string probe_id = 1;
-  /// Set when the request id already produced a job.
-  string job_id = 2;
+  /// The job is already admitted to the queue with this identifier.
+  string job_id = 1;
 }
 
 message ProbeItemDto {
@@ -459,7 +458,8 @@ message TaskDto {
   /// Absolute path of the preview image the core downloaded for this task.
   string thumbnail_path = 14;
   /// True once the preview attempt finished, whether it produced an image or
-  /// reported that the source has none. A card appears only after this point.
+  /// reported that the source has none. The card is visible before this point
+  /// and shows a placeholder while the attempt is pending.
   bool preview_ready = 15;
   /// Library record that owns the finished file.
   string library_entry_id = 16;
@@ -712,7 +712,7 @@ message TaskRemovedEvent {
 message ToolchainInstallProgressEvent {
   string stage = 1;
   string component = 2;
-  uint64 downloaded = 3;
+  uint64 completed = 3;
   uint64 total = 4;
   bool has_total = 5;
   string set_id = 6;

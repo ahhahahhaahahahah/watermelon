@@ -41,7 +41,10 @@ public sealed partial class DownloadsViewModel : ViewModelBase, IDisposable
 
     public ObservableCollection<TaskRow> Tasks { get; } = new();
 
-    public bool HasTasks => Tasks.Any(task => task.PreviewReady);
+    /// <summary>Admitted jobs that do not have task cards yet.</summary>
+    public ObservableCollection<JobRow> PendingJobs { get; } = new();
+
+    public bool HasTasks => Tasks.Count > 0 || PendingJobs.Count > 0;
 
     /// <summary>
     /// Applies the task list carried by a snapshot.
@@ -50,9 +53,12 @@ public sealed partial class DownloadsViewModel : ViewModelBase, IDisposable
     /// for changes. Without this step the cards would keep the state from before
     /// the connection was lost.
     /// </summary>
-    public void ApplySnapshot(IEnumerable<TaskDto> tasks)
+    public void ApplySnapshot(IEnumerable<JobDto> jobs, IEnumerable<TaskDto> tasks)
     {
-        Reconcile(tasks);
+        var taskList = tasks.ToList();
+        Reconcile(taskList);
+        ReconcilePendingJobs(jobs, taskList);
+        NotifyTasksChanged();
     }
 
     /// <summary>True while at least one task is transferring data.</summary>
@@ -208,6 +214,34 @@ public sealed partial class DownloadsViewModel : ViewModelBase, IDisposable
         }
     }
 
+    /// <summary>
+    /// Removes an admitted job that has not produced task cards yet.
+    ///
+    /// The core cancels the active source resolution and deletes the job, so a
+    /// late probe result cannot recreate the row.
+    /// </summary>
+    [RelayCommand]
+    private async Task RemovePendingJobAsync(JobRow? job)
+    {
+        if (job is null)
+        {
+            return;
+        }
+        Error = string.Empty;
+        PendingJobs.Remove(job);
+        NotifyTasksChanged();
+        try
+        {
+            Responses.EnsureSuccess(
+                await _host.CallAsync(Requests.RemoveJob(job.Id), CancellationToken.None));
+        }
+        catch (Exception error)
+        {
+            Error = ErrorMessage.Describe(error);
+            await LoadAsync(CancellationToken.None);
+        }
+    }
+
     private async Task RunAsync(Request request)
     {
         try
@@ -225,6 +259,9 @@ public sealed partial class DownloadsViewModel : ViewModelBase, IDisposable
     {
         switch (value.KindCase)
         {
+            case Event.KindOneofCase.JobChanged:
+                ApplyJob(value.JobChanged.Job);
+                break;
             case Event.KindOneofCase.TaskChanged:
                 ApplyTask(value.TaskChanged.Task);
                 break;
@@ -263,6 +300,7 @@ public sealed partial class DownloadsViewModel : ViewModelBase, IDisposable
         else
         {
             row = new TaskRow(dto);
+            RemovePendingJobFor(dto.JobId);
             var first = Tasks.FirstOrDefault(task => task.JobId == dto.JobId);
             if (first is null)
             {
@@ -280,6 +318,85 @@ public sealed partial class DownloadsViewModel : ViewModelBase, IDisposable
         }
         RestoreLibrary(row);
         NotifyTasksChanged();
+    }
+
+    /// <summary>
+    /// Applies one job state to the pending-job list.
+    ///
+    /// An admitted job is visible while it resolves its source and while its
+    /// manifest is being materialized. As soon as the first task arrives the
+    /// task card takes over, so the same item is never shown twice.
+    /// </summary>
+    private void ApplyJob(JobDto? dto)
+    {
+        if (dto is null)
+        {
+            return;
+        }
+        if (Tasks.Any(task => task.JobId == dto.Id))
+        {
+            RemovePendingJobFor(dto.Id);
+            NotifyTasksChanged();
+            return;
+        }
+        if (dto.State is "probing" or "queued" or "failed")
+        {
+            UpsertPendingJob(dto);
+        }
+        else
+        {
+            RemovePendingJobFor(dto.Id);
+        }
+        NotifyTasksChanged();
+    }
+
+    private void UpsertPendingJob(JobDto dto)
+    {
+        var row = PendingJobs.FirstOrDefault(job => job.Id == dto.Id);
+        if (row is not null)
+        {
+            row.Update(dto);
+            return;
+        }
+        PendingJobs.Insert(0, new JobRow(dto));
+    }
+
+    private void ReconcilePendingJobs(IEnumerable<JobDto> jobs, IEnumerable<TaskDto> tasks)
+    {
+        var withTasks = tasks.Select(task => task.JobId).ToHashSet(StringComparer.Ordinal);
+        var byId = PendingJobs.ToDictionary(job => job.Id, StringComparer.Ordinal);
+        var ordered = new List<JobRow>();
+        foreach (var dto in jobs)
+        {
+            if (withTasks.Contains(dto.Id) || dto.State is not ("probing" or "queued" or "failed"))
+            {
+                continue;
+            }
+            if (byId.TryGetValue(dto.Id, out var row))
+            {
+                row.Update(dto);
+                byId.Remove(dto.Id);
+            }
+            else
+            {
+                row = new JobRow(dto);
+            }
+            ordered.Add(row);
+        }
+        PendingJobs.Clear();
+        foreach (var row in ordered)
+        {
+            PendingJobs.Add(row);
+        }
+    }
+
+    private void RemovePendingJobFor(string jobId)
+    {
+        var row = PendingJobs.FirstOrDefault(job => job.Id == jobId);
+        if (row is not null)
+        {
+            PendingJobs.Remove(row);
+        }
     }
 
     /// <summary>Puts back the file data a task change does not carry.</summary>
@@ -365,6 +482,7 @@ public sealed partial class DownloadsViewModel : ViewModelBase, IDisposable
 
     private void RemoveJob(string jobId)
     {
+        RemovePendingJobFor(jobId);
         for (var index = Tasks.Count - 1; index >= 0; index--)
         {
             if (Tasks[index].JobId != jobId)
@@ -393,6 +511,10 @@ public sealed partial class DownloadsViewModel : ViewModelBase, IDisposable
 
     public override void RefreshLocalization()
     {
+        foreach (var job in PendingJobs)
+        {
+            job.RefreshLocalization();
+        }
         foreach (var task in Tasks)
         {
             task.RefreshLocalization();
@@ -402,6 +524,7 @@ public sealed partial class DownloadsViewModel : ViewModelBase, IDisposable
 
     public void Dispose()
     {
+        PendingJobs.Clear();
         foreach (var task in Tasks)
         {
             task.Dispose();

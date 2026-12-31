@@ -47,7 +47,7 @@ pub enum CoreEvent {
     ToolchainInstallProgress {
         stage: String,
         component: String,
-        downloaded: u64,
+        completed: u64,
         total: u64,
         has_total: bool,
         set_id: String,

@@ -233,7 +233,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         Add.Parameters.Apply(settings);
         Add.Parameters.ApplyOptionsCatalog(snapshot.OptionsCatalog);
         Add.Parameters.ApplyOutputRoot(snapshot.OutputRoot);
-        Add.Downloads.ApplySnapshot(snapshot.Tasks);
+        Add.Downloads.ApplySnapshot(snapshot.Jobs, snapshot.Tasks);
         _theme.Apply(settings.Theme);
         HasBanner = false;
         _bannerCode = string.Empty;
@@ -273,6 +273,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 {
                     ApplyUpdate(status);
                 }
+            }
+            if (value.KindCase == Event.KindOneofCase.ToolchainInstallProgress)
+            {
+                Settings.ApplyToolchainProgress(value.ToolchainInstallProgress);
             }
             if (value.KindCase == Event.KindOneofCase.Warning)
             {

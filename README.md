@@ -102,22 +102,27 @@ The add page has one composer. The brand sits above the input instead of a page
 heading, and the window has no header band: a floating gear in the top left
 corner of the add page opens settings, and it disappears inside them because
 that page carries its own back arrow. The brand mark is the watermelon emoji and
-turns while a download is transferring.
+turns around its own center while a download is transferring.
 
-Pasting a link and pressing **Download** sends one request: the core probes the
-URL, creates a job and starts the preview attempts itself. **Parameters** opens
-the download defaults without a link: the quality ceiling, the audio mode and
-format, sponsor removal and the output folder. Every choice is stored as soon as
-it changes, so the download button carries no options of its own. The folder is
-one button that opens the system picker, with the current path underneath.
+Pasting a link and pressing **Download** sends one request: the core admits the
+job to the queue immediately, then probes the URL, installs the resolved
+manifest into the same job, creates its tasks and starts the preview attempts
+itself. The link field is cleared on admission because the queue row already
+carries the source. **Parameters** opens the download defaults without a link:
+the quality ceiling, the audio mode and format, sponsor removal and the output
+folder. Every choice is stored as soon as it changes, so the download button
+carries no options of its own. The folder is one button that opens the system
+picker, with the current path underneath.
 
 Downloads are rendered inside the add page, below the composer, under a single
 heading with a collapse control so a long history never pushes the composer out
 of view. There is no separate queue tab and no row selection: **one card is one
 item**, so a playlist shows every entry and each card owns its pause, resume,
-folder and remove actions. A card appears only after its preview attempt
-finished; the image sits above the title and a source without a usable thumbnail
-shows a placeholder instead of hiding the card.
+folder and remove actions. An admitted job appears immediately as a pending row;
+as soon as its tasks are materialized they become cards and the pending row
+disappears. A card is visible before its preview attempt finishes and shows a
+placeholder until the image is decoded; a source without a usable thumbnail
+keeps the placeholder instead of hiding the card.
 
 Clicking the preview or the title opens the finished file. The folder button next
 to the remove action reveals it in Explorer. Dragging the preview or the title
@@ -128,16 +133,19 @@ card never opens an unrelated folder in its place.
 
 The composer stays centered while the page is empty and glides back to the middle
 when the last card or download disappears. Enter in the link field starts the
-download. The queued confirmation disappears five seconds after it appears.
+download.
 
 The back mouse button closes settings and does nothing anywhere else.
 
 While an application update is installed, the window is covered by an
 **Updating Watermelon** card with a progress bar. A toolchain update never
-covers the page. After the installer replaces the files, the new build keeps the
-same card until its snapshot, settings, cookies and downloads are back from the
-database, so the user never sees a half-restored page. A failed restore reports
-the reason instead of leaving the window covered.
+covers the page; it drives one monotonic progress bar in the settings block,
+using the same scale the installer shows while downloading tools. The core folds
+every component download and post-processing phase into that single bar, so a
+new component never restarts the progress. After the installer replaces the
+files, the new build keeps the same card until its snapshot, settings, cookies
+and downloads are back from the database, so the user never sees a half-restored
+page. A failed restore reports the reason instead of leaving the window covered.
 
 Closing the window hides it to the tray. Minimizing keeps the window on the
 taskbar. The window is never destroyed, so opening it from the tray always
@@ -282,7 +290,10 @@ installed silently, and a newer toolchain is installed and activated without
 asking the user. A job keeps the toolchain set it was created with, so an update
 never changes the tools an existing download runs on.
 
-The settings button runs the same pass on demand. When an application update is
+The settings button runs the same pass on demand. The installer progress page
+and the settings page both render the unified progress event emitted by the
+daemon; the installer parses the completed and total fields of
+`WM_TOOLCHAIN|stage|component|completed|total`. When an application update is
 found, the installer is downloaded and verified, the core writes a restart
 marker, stops and lets the daemon entry point start the installer after every
 file handle is released. The installer runs silently, stops the desktop and the
