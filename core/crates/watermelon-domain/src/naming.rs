@@ -394,18 +394,16 @@ impl SafeRelativePath {
 
     pub fn extension(&self) -> Option<&str> {
         let name = self.file_name();
-        name.rsplit_once('.').map(|(_, extension)| extension)
+        split_extension(name).1
     }
 
-    /// Replaces the extension of the last component.
-    pub fn with_extension(&self, extension: &str) -> Self {
+    /// Appends an extension to the last component without treating a dot in a
+    /// title as an existing extension. A rendered template carries no file type,
+    /// so `Mr. Robot [id]` must become `Mr. Robot [id].mp4`, not `Mr.mp4`.
+    pub fn with_appended_extension(&self, extension: &str) -> Self {
         let mut components: Vec<String> = self.value.split('/').map(str::to_string).collect();
         if let Some(last) = components.pop() {
-            let stem = match last.rsplit_once('.') {
-                Some((stem, _)) => stem.to_string(),
-                None => last,
-            };
-            components.push(format!("{stem}.{}", extension.trim_start_matches('.')));
+            components.push(format!("{last}.{}", extension.trim_start_matches('.')));
         }
         Self {
             value: components.join("/"),
@@ -417,9 +415,9 @@ impl SafeRelativePath {
     pub fn with_suffix(&self, suffix: &str) -> Self {
         let mut components: Vec<String> = self.value.split('/').map(str::to_string).collect();
         if let Some(last) = components.pop() {
-            match last.rsplit_once('.') {
-                Some((stem, extension)) => components.push(format!("{stem}{suffix}.{extension}")),
-                None => components.push(format!("{last}{suffix}")),
+            match split_extension(&last) {
+                (stem, Some(extension)) => components.push(format!("{stem}{suffix}.{extension}")),
+                (name, None) => components.push(format!("{name}{suffix}")),
             }
         }
         Self {
@@ -433,10 +431,7 @@ impl SafeRelativePath {
     pub fn with_stem_suffix(&self, suffix: &str, extension: &str) -> Self {
         let mut components: Vec<String> = self.value.split('/').map(str::to_string).collect();
         if let Some(last) = components.pop() {
-            let stem = match last.rsplit_once('.') {
-                Some((stem, _)) => stem.to_string(),
-                None => last,
-            };
+            let (stem, _) = split_extension(&last);
             components.push(format!(
                 "{stem}{suffix}.{}",
                 extension.trim_start_matches('.')
@@ -456,6 +451,28 @@ impl SafeRelativePath {
         Some(Self {
             value: components.join("/"),
         })
+    }
+}
+
+/// Splits a file name into stem and extension only when the suffix looks like a
+/// real extension. A dot inside a title or a bracketed identifier is part of
+/// the stem, not a file type.
+fn split_extension(name: &str) -> (&str, Option<&str>) {
+    let Some(dot) = name.rfind('.') else {
+        return (name, None);
+    };
+    if dot == 0 || dot + 1 >= name.len() {
+        return (name, None);
+    }
+    let extension = &name[dot + 1..];
+    if extension.len() <= 16
+        && extension
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric())
+    {
+        (&name[..dot], Some(extension))
+    } else {
+        (name, None)
     }
 }
 

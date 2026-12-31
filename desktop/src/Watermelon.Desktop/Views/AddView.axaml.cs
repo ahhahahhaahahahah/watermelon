@@ -43,7 +43,10 @@ public partial class AddView : UserControl
             var content = ContentHeight();
             var margin = ContentPanel.Margin;
             var available = Bounds.Height - margin.Top - margin.Bottom;
-            target = Math.Max(0, (available - content) / 2 - ContentPanel.Spacing);
+            // The spacer itself is a child of the stack, so one spacing follows
+            // it before the first visible element. Removing half of the real
+            // free space keeps the top and bottom gaps equal.
+            target = Math.Max(0, (available - content - ContentPanel.Spacing) / 2);
         }
 
         // The transition animates the height. Writing the same value again would
@@ -103,15 +106,25 @@ public partial class AddView : UserControl
         {
             return;
         }
-        var folders = await top.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        try
         {
-            Title = Localizer.Instance["parameters.output_folder"],
-            AllowMultiple = false,
-        });
-        if (folders.Count > 0)
+            var folders = await top.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            {
+                Title = Localizer.Instance["parameters.output_folder"],
+                AllowMultiple = false,
+            });
+            if (folders.Count > 0 && !string.IsNullOrEmpty(folders[0].Path.LocalPath))
+            {
+                await viewModel.Parameters.ChangeOutputRootCommand.ExecuteAsync(
+                    folders[0].Path.LocalPath);
+            }
+        }
+        catch (Exception)
         {
-            await viewModel.Parameters.ChangeOutputRootCommand.ExecuteAsync(
-                folders[0].Path.LocalPath);
+            // The system picker can fail when the shell or a remote provider is
+            // unavailable. The current folder stays selected and the card shows
+            // the failure instead of terminating the window.
+            viewModel.Parameters.Error = Localizer.Instance["error.output.invalid"];
         }
     }
 }

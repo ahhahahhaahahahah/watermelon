@@ -182,7 +182,8 @@ single download.
   authentication and host suffixes that bypass the proxy.
 - The proxy password lives in Windows Credential Manager. Settings carry only
   the fact that a password exists; it never appears in a settings snapshot, a
-  job record or a log. Deleting it is an explicit action.
+  job record or a log. The password field has an explicit save action and a
+  separate action deletes the stored password.
 - The HTTP client used for toolchain downloads and update checks honors the
   same proxy. A saved change rebuilds it immediately.
 - The switch expresses intent, not a guarantee. A proxy that is off, or on with
@@ -259,6 +260,8 @@ the stored set.
 - A failed item reports the reason it failed, so a missing tool, a full disk or a
   rejected cookie jar is visible instead of a generic failure.
 - A task is complete only after its files are moved and recorded in the library.
+- The scheduler runs a bounded number of transfers at once, so a large playlist
+  waits in the queue instead of launching a process per item.
 - The library is a core record used for duplicate detection and is available
   through `watermelon-cli library`; the desktop application does not render it.
 

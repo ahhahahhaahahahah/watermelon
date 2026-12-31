@@ -9,11 +9,11 @@
 //! leaves a marker, because a task without a preview must still produce a card.
 //! Without the marker the row would wait for an attempt that can never succeed.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::Semaphore;
 use watermelon_domain::{JobManifest, Task, TaskId};
 use watermelon_ports::{CoreEvent, EventBus, HttpClient, LogEntry, LogLevel, Logger, TaskStore};
 
@@ -94,6 +94,12 @@ impl PreviewCache {
     }
 }
 
+#[derive(Default)]
+struct PreviewWork {
+    inflight: HashSet<TaskId>,
+    canceled: HashSet<TaskId>,
+}
+
 /// Downloads previews and reports when a task has one.
 pub struct PreviewService {
     cache: Arc<PreviewCache>,
@@ -101,7 +107,9 @@ pub struct PreviewService {
     tasks: Arc<dyn TaskStore>,
     events: Arc<dyn EventBus>,
     logger: Arc<dyn Logger>,
-    inflight: Mutex<HashSet<TaskId>>,
+    /// Serializes the final directory write against task removal. It is never
+    /// held across an await, so a short critical section is enough.
+    work: Mutex<PreviewWork>,
     permits: Semaphore,
 }
 
@@ -119,13 +127,27 @@ impl PreviewService {
             tasks,
             events,
             logger,
-            inflight: Mutex::new(HashSet::new()),
+            work: Mutex::new(PreviewWork::default()),
             permits: Semaphore::new(PARALLEL_DOWNLOADS),
         }
     }
 
     pub fn cache(&self) -> &Arc<PreviewCache> {
         &self.cache
+    }
+
+    /// Removes a task preview and cancels an attempt that is still running.
+    ///
+    /// The cancel flag is checked under the same lock that performs the final
+    /// directory write. A late download therefore cannot recreate a directory
+    /// for a task that has already been removed.
+    pub fn remove(&self, task_id: TaskId) {
+        if let Ok(mut work) = self.work.lock() {
+            if work.inflight.contains(&task_id) {
+                work.canceled.insert(task_id);
+            }
+        }
+        self.cache.remove(task_id);
     }
 
     /// Starts the preview attempt for one task.
@@ -138,18 +160,25 @@ impl PreviewService {
         if self.cache.state(task_id) != PreviewState::Pending {
             return;
         }
+        {
+            let Ok(mut work) = self.work.lock() else {
+                return;
+            };
+            if work.canceled.remove(&task_id) {
+                return;
+            }
+            if !work.inflight.insert(task_id) {
+                return;
+            }
+        }
         let service = Arc::clone(self);
         tokio::spawn(async move {
-            {
-                let mut inflight = service.inflight.lock().await;
-                if !inflight.insert(task_id) {
-                    return;
-                }
-            }
             let _permit = service.permits.acquire().await.ok();
             let directory = service.cache.directory(task_id);
-            let _ = tokio::fs::create_dir_all(&directory).await;
-            let mut ready = false;
+            if let Err(error) = tokio::fs::create_dir_all(&directory).await {
+                service.log_failure(task_id, error.to_string());
+            }
+            let mut downloaded = false;
             if let Some(url) = thumbnail_url.filter(|value| value.starts_with("http")) {
                 let temporary = directory.join(TEMPORARY_FILE);
                 match service
@@ -157,15 +186,7 @@ impl PreviewService {
                     .download_to_file(&url, &temporary, MAX_PREVIEW_BYTES, None)
                     .await
                 {
-                    Ok(size) if size > 0 => {
-                        match tokio::fs::rename(&temporary, directory.join(PREVIEW_FILE)).await {
-                            Ok(()) => ready = true,
-                            Err(error) => {
-                                service.log_failure(task_id, error.to_string());
-                                let _ = tokio::fs::remove_file(&temporary).await;
-                            }
-                        }
-                    }
+                    Ok(size) if size > 0 => downloaded = true,
                     Ok(_) => {
                         let _ = tokio::fs::remove_file(&temporary).await;
                     }
@@ -175,10 +196,32 @@ impl PreviewService {
                     }
                 }
             }
-            if !ready {
-                let _ = tokio::fs::write(directory.join(MISSING_FILE), b"").await;
+
+            let canceled = {
+                let Ok(mut work) = service.work.lock() else {
+                    return;
+                };
+                let canceled = work.canceled.remove(&task_id);
+                if !canceled {
+                    let image = directory.join(PREVIEW_FILE);
+                    let temporary = directory.join(TEMPORARY_FILE);
+                    let mut ready = false;
+                    if downloaded && std::fs::rename(&temporary, &image).is_ok() {
+                        ready = true;
+                    } else if downloaded {
+                        let _ = std::fs::remove_file(&temporary);
+                    }
+                    if !ready {
+                        let _ = std::fs::write(directory.join(MISSING_FILE), b"");
+                    }
+                }
+                work.inflight.remove(&task_id);
+                canceled
+            };
+            if canceled {
+                let _ = tokio::fs::remove_dir_all(&directory).await;
+                return;
             }
-            service.inflight.lock().await.remove(&task_id);
             // The task may have moved to another state while the image was
             // downloading, so the event carries the stored task, not the copy
             // that started the attempt.
@@ -190,7 +233,7 @@ impl PreviewService {
 
     /// Starts preview attempts for a freshly materialized task batch.
     pub async fn ensure_all(self: &Arc<Self>, tasks: &[Task], manifest: &JobManifest) {
-        let mut thumbnails = std::collections::HashMap::new();
+        let mut thumbnails = HashMap::new();
         for item in &manifest.items {
             if let Some(url) = &item.thumbnail_url {
                 thumbnails.insert(item.index, url.clone());

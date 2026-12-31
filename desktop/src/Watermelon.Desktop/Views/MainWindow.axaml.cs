@@ -12,18 +12,27 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         Icon = BrandMark.Icon;
-        Opened += (_, _) =>
+        Opened += (_, _) => ApplyBackdrop();
+        ActualThemeVariantChanged += (_, _) => ApplyBackdrop();
+    }
+
+    /// <summary>
+    /// Applies the Mica backdrop and the themed title bar for the active
+    /// variant. Called on open and again when the user switches the theme.
+    /// </summary>
+    private void ApplyBackdrop()
+    {
+        if (!Windows.WindowsIntegration.IsSupported)
         {
-            if (Windows.WindowsIntegration.IsSupported)
-            {
-                var handle = TryGetPlatformHandle();
-                if (handle is not null)
-                {
-                    var dark = ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark;
-                    Windows.WindowsIntegration.EnableMica(handle.Handle, dark);
-                }
-            }
-        };
+            return;
+        }
+        var handle = TryGetPlatformHandle();
+        if (handle is null)
+        {
+            return;
+        }
+        var dark = ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark;
+        Windows.WindowsIntegration.EnableMica(handle.Handle, dark);
     }
 
     /// <summary>

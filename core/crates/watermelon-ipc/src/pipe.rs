@@ -16,7 +16,11 @@ fn digest(value: &str) -> u64 {
 }
 
 pub fn pipe_name(data_dir: &Path) -> String {
-    let normalized = data_dir
+    // Both clients and the daemon may receive a relative or non-normalized
+    // path. The name must derive from the same absolute location in every
+    // process, otherwise a relative `--data-dir` would open a different pipe.
+    let absolute = std::path::absolute(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+    let normalized = absolute
         .to_string_lossy()
         .replace('/', "\\")
         .to_ascii_lowercase();

@@ -43,6 +43,7 @@ public partial class DownloadsView : UserControl
         _pressEvent = e;
         _pressPoint = e.GetPosition(this);
         _dragging = false;
+        e.Pointer.Capture(control);
         e.Handled = true;
     }
 
@@ -116,6 +117,7 @@ public partial class DownloadsView : UserControl
 
     private void ResetPress()
     {
+        _pressEvent?.Pointer.Capture(null);
         _pressedRow = null;
         _pressEvent = null;
         _dragging = false;

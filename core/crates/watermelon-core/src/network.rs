@@ -279,6 +279,24 @@ impl NetworkService {
             .await
             .map_err(|error| error.to_string())?
             .is_some();
+        if matches!(&update, ProxyPasswordUpdate::Set(_)) {
+            let has_username = proxy
+                .endpoint
+                .as_ref()
+                .and_then(|endpoint| endpoint.username.as_ref())
+                .is_some();
+            if !has_username {
+                match previous {
+                    Some(value) => {
+                        let _ = self.secrets.set(PROXY_PASSWORD_KEY, &value).await;
+                    }
+                    None => {
+                        let _ = self.secrets.delete(PROXY_PASSWORD_KEY).await;
+                    }
+                }
+                return Err("a password requires a username".to_string());
+            }
+        }
         if let Some(endpoint) = &mut proxy.endpoint {
             endpoint.has_password = stored && endpoint.username.is_some();
         }

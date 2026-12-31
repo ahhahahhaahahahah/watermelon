@@ -154,7 +154,7 @@ impl Finalizer {
         };
 
         let base = render_path(template, &context)?;
-        let base = base.with_extension(&primary_extension);
+        let base = base.with_appended_extension(&primary_extension);
 
         let mut planned: HashSet<String> = HashSet::new();
         let primary_relative = self

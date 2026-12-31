@@ -86,6 +86,8 @@ pub trait TaskStore: Send + Sync {
     ) -> Result<Vec<Task>, StoreError>;
     async fn reset_interrupted(&self) -> Result<u64, StoreError>;
     async fn count_in_states(&self, job: JobId, states: &[TaskState]) -> Result<u64, StoreError>;
+    /// Finished tasks used to rebuild the job progress cache after a restart.
+    async fn finished_task_states(&self) -> Result<Vec<(TaskId, JobId, bool)>, StoreError>;
 }
 
 #[async_trait]

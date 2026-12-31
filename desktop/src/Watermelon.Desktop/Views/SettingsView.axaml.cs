@@ -45,15 +45,25 @@ public partial class SettingsView : UserControl
         {
             return;
         }
-        var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        try
         {
-            Title = Localizer.Instance["settings.cookies"],
-            AllowMultiple = false,
-            FileTypeFilter = CookieFileTypes,
-        });
-        if (files.Count > 0 && DataContext is SettingsViewModel viewModel)
+            var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = Localizer.Instance["settings.cookies"],
+                AllowMultiple = false,
+                FileTypeFilter = CookieFileTypes,
+            });
+            if (files.Count > 0 && DataContext is SettingsViewModel viewModel)
+            {
+                viewModel.NewCookiePath = files[0].Path.LocalPath;
+            }
+        }
+        catch (Exception)
         {
-            viewModel.NewCookiePath = files[0].Path.LocalPath;
+            if (DataContext is SettingsViewModel viewModel)
+            {
+                viewModel.Error = Localizer.Instance["error.cookies.read"];
+            }
         }
     }
 }

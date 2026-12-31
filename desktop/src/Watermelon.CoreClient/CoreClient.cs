@@ -45,39 +45,47 @@ public sealed class CoreConnection : IAsyncDisposable
     public static async Task<CoreConnection> ConnectAsync(string pipeName, CancellationToken cancellationToken)
     {
         var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
-        await pipe.ConnectAsync(5000, cancellationToken).ConfigureAwait(false);
-        var client = new CoreConnection(pipe);
-
-        var hello = new Frame
+        try
         {
-            RequestId = 0,
-            Hello = new Hello
+            await pipe.ConnectAsync(1000, cancellationToken).ConfigureAwait(false);
+            var client = new CoreConnection(pipe);
+
+            var hello = new Frame
             {
-                ProtocolMajor = ProtocolMajor,
-                ProtocolMinor = ProtocolMinor,
-                ClientName = "watermelon-desktop",
-                LastEventSeq = 0,
-            },
-        };
-        await client.WriteFrameAsync(hello, cancellationToken).ConfigureAwait(false);
-        var ack = await client.ReadFrameAsync(cancellationToken).ConfigureAwait(false);
-        if (ack.KindCase != Frame.KindOneofCase.HelloAck)
-        {
-            throw new InvalidOperationException("core did not acknowledge the handshake");
-        }
-        if (ack.HelloAck.ProtocolMajor != ProtocolMajor)
-        {
-            throw new InvalidOperationException(
-                $"incompatible protocol major {ack.HelloAck.ProtocolMajor}");
-        }
+                RequestId = 0,
+                Hello = new Hello
+                {
+                    ProtocolMajor = ProtocolMajor,
+                    ProtocolMinor = ProtocolMinor,
+                    ClientName = "watermelon-desktop",
+                    LastEventSeq = 0,
+                },
+            };
+            await client.WriteFrameAsync(hello, cancellationToken).ConfigureAwait(false);
+            var ack = await client.ReadFrameAsync(cancellationToken).ConfigureAwait(false);
+            if (ack.KindCase != Frame.KindOneofCase.HelloAck)
+            {
+                throw new InvalidOperationException("core did not acknowledge the handshake");
+            }
+            if (ack.HelloAck.ProtocolMajor != ProtocolMajor)
+            {
+                throw new InvalidOperationException(
+                    $"incompatible protocol major {ack.HelloAck.ProtocolMajor}");
+            }
 
-        // The reader lifetime is controlled by the client shutdown token, not by
-        // the connection cancellation token, so the token is intentionally not
-        // propagated here.
-        client._reader = Task.Run(
-            () => client.ReadLoopAsync(client._shutdown.Token),
-            CancellationToken.None);
-        return client;
+            // The reader lifetime is controlled by the client shutdown token, not by
+            // the connection cancellation token, so the token is intentionally not
+            // propagated here.
+            client._reader = Task.Run(
+                () => client.ReadLoopAsync(client._shutdown.Token),
+                CancellationToken.None);
+            return client;
+        }
+        catch
+        {
+            await pipe.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
     }
 
     /// <summary>Sends a request and waits for the matching response.</summary>
@@ -222,6 +230,16 @@ public sealed class CoreConnection : IAsyncDisposable
         }
         _disposed = true;
         _shutdown.Cancel();
+        // Closing the pipe releases a pending read on Windows even when the
+        // cancellation token alone cannot interrupt the overlapped operation.
+        // Awaiting the reader first could deadlock the application on exit.
+        try
+        {
+            await _pipe.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+        }
         if (_reader is not null)
         {
             try
@@ -231,8 +249,10 @@ public sealed class CoreConnection : IAsyncDisposable
             catch (OperationCanceledException)
             {
             }
+            catch (Exception)
+            {
+            }
         }
-        await _pipe.DisposeAsync().ConfigureAwait(false);
         _shutdown.Dispose();
         _writeLock.Dispose();
     }

@@ -253,6 +253,30 @@ impl ProbeService {
         Some(session)
     }
 
+    /// Returns a claimed session when job creation failed validation.
+    ///
+    /// A probe can take a long time; a malformed option or an unknown profile
+    /// must not force the user to resolve the source again.
+    pub async fn restore(&self, session: ProbeSession) {
+        if session.expires_at < Utc::now() {
+            return;
+        }
+        let mut sessions = self.sessions.lock().await;
+        sessions.insert(session.id, session);
+        while sessions.len() > MAX_SESSIONS {
+            let oldest = sessions
+                .iter()
+                .min_by_key(|(_, value)| value.created_at)
+                .map(|(id, _)| *id);
+            match oldest {
+                Some(id) => {
+                    sessions.remove(&id);
+                }
+                None => break,
+            }
+        }
+    }
+
     /// Drops expired sessions and bounds the number of stored ones.
     pub async fn cleanup(&self) {
         let now = Utc::now();

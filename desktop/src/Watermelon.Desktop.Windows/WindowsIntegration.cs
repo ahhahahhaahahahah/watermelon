@@ -68,28 +68,41 @@ public static class WindowsIntegration
     /// Enables or disables starting the desktop application with the user
     /// session. The command points at the application executable, never at the
     /// daemon: the application owns the sidecar lifecycle.
+    ///
+    /// Returns false when the registry cannot be changed, so the caller can
+    /// report the failure instead of crashing the window.
     /// </summary>
-    public static void SetAutostart(bool enabled)
+    public static bool SetAutostart(bool enabled)
     {
         var executable = Environment.ProcessPath;
         if (string.IsNullOrEmpty(executable))
         {
-            return;
+            return false;
         }
-        using var key = Registry.CurrentUser.OpenSubKey(
-            @"Software\Microsoft\Windows\CurrentVersion\Run",
-            writable: true);
-        if (key is null)
+        try
         {
-            return;
+            using var key = Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Run",
+                writable: true);
+            if (key is null)
+            {
+                return false;
+            }
+            if (enabled)
+            {
+                key.SetValue("Watermelon", $"\"{executable}\"");
+            }
+            else
+            {
+                key.DeleteValue("Watermelon", throwOnMissingValue: false);
+            }
+            return true;
         }
-        if (enabled)
+        catch (Exception)
         {
-            key.SetValue("Watermelon", $"\"{executable}\"");
-        }
-        else
-        {
-            key.DeleteValue("Watermelon", throwOnMissingValue: false);
+            // A locked or denied registry hive is an environment failure, not
+            // a reason to terminate the settings page.
+            return false;
         }
     }
 

@@ -36,6 +36,8 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     private readonly SettingsWriter _writer;
     private bool _applying;
     private bool _networkLoaded;
+    private bool _appliedAutostart;
+    private bool _autostartLoaded;
     private UpdateStatusDto? _lastUpdate;
 
     [ObservableProperty]
@@ -67,9 +69,6 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty]
     private bool _proxyHasPassword;
-
-    [ObservableProperty]
-    private bool _clearProxyPassword;
 
     [ObservableProperty]
     private string _proxyBypass = string.Empty;
@@ -148,10 +147,17 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
     /// <summary>Applies a settings snapshot received from the core.</summary>
     public void Apply(SettingsDto settings)
     {
+        var typedPassword = ProxyPassword;
         _applying = true;
         try
         {
             Autostart = settings.Autostart;
+            if (!_autostartLoaded || _appliedAutostart != settings.Autostart)
+            {
+                Windows.WindowsIntegration.SetAutostart(settings.Autostart);
+                _appliedAutostart = settings.Autostart;
+                _autostartLoaded = true;
+            }
             SelectedTheme = Find(Themes, settings.Theme);
             SelectedLanguage = Find(Languages, settings.Language);
             var network = settings.Network ?? new NetworkSettingsDto();
@@ -166,8 +172,10 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
             CookiesEnabled = network.CookieMode == "jar";
             ActiveCookieJar = network.CookieJarId;
             Impersonate = network.Impersonate;
-            ProxyPassword = string.Empty;
-            ClearProxyPassword = false;
+            // A settings response can arrive while the user is typing a new
+            // password. The field is write-only, so an existing in-progress
+            // value must survive a theme or cookie snapshot.
+            ProxyPassword = typedPassword;
             _networkLoaded = true;
         }
         finally
@@ -287,49 +295,29 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
 
     partial void OnImpersonateChanged(string value) => _ = PersistImpersonateAsync();
 
-    partial void OnProxyPasswordChanged(string value)
-    {
-        if (_applying || string.IsNullOrEmpty(value))
-        {
-            return;
-        }
-        _ = PersistProxyAsync(value);
-    }
-
-    partial void OnClearProxyPasswordChanged(bool value)
-    {
-        if (_applying || !value)
-        {
-            return;
-        }
-        _ = PersistProxyAsync(clearPassword: true);
-    }
-
-    /// <summary>
-    /// Sends only the proxy block.
+    /// <summary>Sends only the proxy block.</summary>
     ///
     /// The page never assembles a full network snapshot: a patch that carried
     /// every field would rewrite the cookie selection whenever the theme or the
     /// language changed.
-    /// </summary>
-    private Task PersistProxyAsync(string password = "", bool clearPassword = false)
+    private async Task<bool> PersistProxyAsync(string password = "", bool clearPassword = false)
     {
         if (_applying || !_networkLoaded)
         {
-            return Task.CompletedTask;
+            return false;
         }
-        return _writer.SaveAsync(
+        return await _writer.SaveAsync(
             new SettingsPatch { Proxy = BuildProxyPatch() },
             password,
             clearPassword);
     }
 
     /// <summary>Sends only the cookie selection.</summary>
-    private Task PersistCookiesAsync()
+    private Task<bool> PersistCookiesAsync()
     {
         if (_applying || !_networkLoaded)
         {
-            return Task.CompletedTask;
+            return Task.FromResult(false);
         }
         return _writer.SaveAsync(new SettingsPatch { Cookies = BuildCookiePatch() });
     }
@@ -349,7 +337,45 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
         var applied = await _writer.SaveAsync(new SettingsPatch { Autostart = value });
         if (applied)
         {
-            Windows.WindowsIntegration.SetAutostart(value);
+            if (!Windows.WindowsIntegration.SetAutostart(value))
+            {
+                Error = Localizer.Instance["error.settings.save"];
+                return;
+            }
+            _appliedAutostart = value;
+            _autostartLoaded = true;
+        }
+    }
+
+    /// <summary>Stores the password typed in the write-only proxy field.</summary>
+    [RelayCommand]
+    private async Task SaveProxyPasswordAsync()
+    {
+        if (string.IsNullOrEmpty(ProxyPassword))
+        {
+            return;
+        }
+        Error = string.Empty;
+        var saved = await PersistProxyAsync(ProxyPassword);
+        if (saved)
+        {
+            ProxyPassword = string.Empty;
+        }
+    }
+
+    /// <summary>Deletes the password stored in the operating system vault.</summary>
+    [RelayCommand]
+    private async Task ClearProxyPasswordAsync()
+    {
+        if (!ProxyHasPassword)
+        {
+            return;
+        }
+        Error = string.Empty;
+        var cleared = await PersistProxyAsync(string.Empty, clearPassword: true);
+        if (cleared)
+        {
+            ProxyPassword = string.Empty;
         }
     }
 
@@ -531,7 +557,10 @@ public sealed partial class SettingsViewModel : ViewModelBase, IDisposable
             row.IsActive = row.Id == jar.Id;
         }
         SetCookiesEnabled(true);
-        await PersistCookiesAsync();
+        if (!await PersistCookiesAsync())
+        {
+            await LoadCookiesAsync();
+        }
     }
 
     [RelayCommand]

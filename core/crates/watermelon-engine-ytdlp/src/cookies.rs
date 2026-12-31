@@ -87,8 +87,8 @@ pub async fn extract(
         return Err(crate::error_map::classify(&output.stderr, output.exit_code));
     }
 
-    let bytes = match std::fs::read(&target) {
-        Ok(bytes) => bytes,
+    let size = match std::fs::metadata(&target) {
+        Ok(metadata) => metadata.len(),
         Err(error) => {
             return Err(EngineError::new(
                 EngineErrorKind::Cookies,
@@ -96,22 +96,36 @@ pub async fn extract(
             ));
         }
     };
-    let _ = std::fs::remove_file(&target);
-    if bytes.len() as u64 > MAX_COOKIE_BYTES {
+    if size > MAX_COOKIE_BYTES {
+        let _ = std::fs::remove_file(&target);
         return Err(EngineError::new(
             EngineErrorKind::Cookies,
             "cookie file is too large",
         ));
     }
+    let bytes = match std::fs::read(&target) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let _ = std::fs::remove_file(&target);
+            return Err(EngineError::new(
+                EngineErrorKind::Cookies,
+                error.to_string(),
+            ));
+        }
+    };
+    let _ = std::fs::remove_file(&target);
     String::from_utf8(bytes)
         .map_err(|error| EngineError::new(EngineErrorKind::Cookies, error.to_string()))
 }
 
 fn unique_suffix() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    format!("{nanos:x}")
+    let counter = NEXT.fetch_add(1, Ordering::SeqCst);
+    format!("{}-{nanos:x}-{counter}", std::process::id())
 }

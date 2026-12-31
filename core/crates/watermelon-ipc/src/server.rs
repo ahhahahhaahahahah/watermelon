@@ -229,7 +229,7 @@ async fn serve_client(
     }
 
     let mut events = bus.subscribe();
-    let resync_required = hello.last_event_seq + 1 < bus.current_sequence();
+    let resync_required = hello.last_event_seq.saturating_add(1) < bus.current_sequence();
     let ack = Frame {
         request_id: 0,
         kind: Some(frame::Kind::HelloAck(HelloAck {

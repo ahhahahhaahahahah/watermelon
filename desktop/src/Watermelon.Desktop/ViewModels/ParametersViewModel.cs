@@ -121,20 +121,32 @@ public sealed partial class ParametersViewModel : ViewModelBase, IDisposable
                     ? catalog.DefaultAudioFormat
                     : AudioFormats.FirstOrDefault() ?? string.Empty;
             }
+            var current = SelectedHeight?.Value ?? MaximumValue;
             var options = new List<SettingOption>
             {
                 new(MaximumValue, Localizer.Instance["parameters.maximum"]),
             };
-            options.AddRange(catalog.VideoHeights
+            var heights = catalog.VideoHeights
                 .Where(height => height > 0)
-                .Select(height => new SettingOption(
-                    height.ToString(CultureInfo.InvariantCulture),
-                    $"{height}p")));
+                .ToList();
+            // A stored height can come from a client that used a custom value.
+            // Keeping it in the list preserves the user's current choice even
+            // when it is outside the common catalog.
+            if (current != MaximumValue
+                && uint.TryParse(current, NumberStyles.None, CultureInfo.InvariantCulture, out var selected)
+                && selected > 0
+                && !heights.Contains(selected))
+            {
+                heights.Add(selected);
+            }
+            heights.Sort((left, right) => right.CompareTo(left));
+            options.AddRange(heights.Select(height => new SettingOption(
+                height.ToString(CultureInfo.InvariantCulture),
+                $"{height}p")));
             if (!options
                 .Select(option => option.Value)
                 .SequenceEqual(Heights.Select(option => option.Value)))
             {
-                var current = SelectedHeight?.Value ?? MaximumValue;
                 Heights.Clear();
                 foreach (var option in options)
                 {

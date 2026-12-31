@@ -9,7 +9,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Child;
 use tokio_util::sync::CancellationToken;
 use watermelon_ports::{
@@ -107,25 +107,44 @@ fn build_command(spec: &ProcessSpec) -> tokio::process::Command {
     command
 }
 
-async fn pump<R>(reader: R, stream: StreamKind, sink: LineSink, max_line_bytes: usize)
+async fn pump<R>(mut reader: R, stream: StreamKind, sink: LineSink, max_line_bytes: usize)
 where
     R: AsyncRead + Unpin,
 {
-    let mut reader = BufReader::new(reader);
     let mut buffer: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let mut truncated = false;
     loop {
-        buffer.clear();
-        match reader.read_until(b'\n', &mut buffer).await {
-            Ok(0) => break,
-            Ok(_) => {
-                while matches!(buffer.last(), Some(b'\n') | Some(b'\r')) {
-                    buffer.pop();
+        match reader.read(&mut chunk).await {
+            Ok(0) => {
+                if !buffer.is_empty() || truncated {
+                    while matches!(buffer.last(), Some(b'\r')) {
+                        buffer.pop();
+                    }
+                    sink(stream, String::from_utf8_lossy(&buffer).to_string());
                 }
-                if buffer.len() > max_line_bytes {
-                    buffer.truncate(max_line_bytes);
+                break;
+            }
+            Ok(read) => {
+                for &byte in &chunk[..read] {
+                    if byte == b'\n' {
+                        while matches!(buffer.last(), Some(b'\r')) {
+                            buffer.pop();
+                        }
+                        sink(stream, String::from_utf8_lossy(&buffer).to_string());
+                        buffer.clear();
+                        truncated = false;
+                    } else if !truncated {
+                        if buffer.len() < max_line_bytes {
+                            buffer.push(byte);
+                        } else {
+                            // The line exceeded the limit. Keep the bounded
+                            // prefix and discard the remainder until newline so
+                            // an endless line cannot grow memory without limit.
+                            truncated = true;
+                        }
+                    }
                 }
-                let line = String::from_utf8_lossy(&buffer).to_string();
-                sink(stream, line);
             }
             Err(_) => break,
         }

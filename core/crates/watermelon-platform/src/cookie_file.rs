@@ -9,6 +9,7 @@
 //! when a previous process crashed before the guard ran.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use watermelon_ports::{CookieFile, CookieFileGuard, CookieFileLease, SecretError};
@@ -27,6 +28,7 @@ impl CookieFileLease for FileLease {}
 
 pub struct TemporaryCookieFiles {
     directory: PathBuf,
+    next: AtomicU64,
 }
 
 impl TemporaryCookieFiles {
@@ -44,7 +46,10 @@ impl TemporaryCookieFiles {
                 }
             }
         }
-        Self { directory }
+        Self {
+            directory,
+            next: AtomicU64::new(1),
+        }
     }
 }
 
@@ -52,20 +57,20 @@ impl CookieFileGuard for TemporaryCookieFiles {
     fn materialize(&self, plaintext: &str) -> Result<CookieFile, SecretError> {
         std::fs::create_dir_all(&self.directory)
             .map_err(|error| SecretError::Backend(error.to_string()))?;
-        let path = self
-            .directory
-            .join(format!("cookies-{}.txt", unique_suffix()));
+        let path = self.directory.join(format!(
+            "cookies-{}.txt",
+            unique_suffix(self.next.fetch_add(1, Ordering::SeqCst))
+        ));
         std::fs::write(&path, plaintext)
             .map_err(|error| SecretError::Backend(error.to_string()))?;
         Ok(CookieFile::new(path.clone(), Arc::new(FileLease { path })))
     }
 }
 
-fn unique_suffix() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+fn unique_suffix(counter: u64) -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    format!("{nanos:x}")
+    format!("{}-{nanos:x}-{counter}", std::process::id())
 }

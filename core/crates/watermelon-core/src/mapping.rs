@@ -448,7 +448,7 @@ pub fn apply_settings_patch(
         settings.network.proxy = proxy_settings_from_patch(value, &settings.network.proxy);
     }
     if let Some(value) = &patch.cookies {
-        settings.network.cookies = cookie_settings_from_patch(value);
+        settings.network.cookies = cookie_settings_from_patch(value, &settings.network.cookies);
     }
     if let Some(value) = &patch.impersonate {
         let trimmed = value.trim();
@@ -532,18 +532,26 @@ fn proxy_endpoint_from_patch(patch: &NetworkProxyPatch) -> Option<ProxyEndpoint>
 }
 
 /// Builds the cookie selection from a patch.
-fn cookie_settings_from_patch(patch: &CookieSelectionPatch) -> CookieSettings {
+///
+/// The switch expresses intent and the selection is independent state: turning
+/// cookies off keeps the selected jar, so turning them on again restores the
+/// previous configuration. An explicit non-empty jar id replaces the selection.
+fn cookie_settings_from_patch(
+    patch: &CookieSelectionPatch,
+    previous: &CookieSettings,
+) -> CookieSettings {
+    let jar_id = if patch.jar_id.trim().is_empty() {
+        previous.jar_id
+    } else {
+        patch.jar_id.parse().ok()
+    };
     CookieSettings {
         mode: if patch.enabled {
             CookieMode::Jar
         } else {
             CookieMode::Disabled
         },
-        jar_id: if patch.jar_id.trim().is_empty() {
-            None
-        } else {
-            patch.jar_id.parse().ok()
-        },
+        jar_id,
     }
 }
 

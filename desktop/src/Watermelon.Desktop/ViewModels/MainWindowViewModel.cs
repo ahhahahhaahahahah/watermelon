@@ -29,6 +29,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private string _bannerCode = string.Empty;
     private string _bannerDetail = string.Empty;
     private bool _loaded;
+    private bool _initializing;
+    private bool _reloading;
 
     [ObservableProperty]
     private bool _isSettingsOpen;
@@ -71,9 +73,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _host.ShutdownRequested += OnShutdownRequested;
         Localizer.Instance.PropertyChanged += OnLocalizerChanged;
 
+        _initializing = true;
         try
         {
             await _host.ConnectAsync(_lifetime.Token);
+            // Show the update overlay before pages load, so a restart after an
+            // installer never exposes a half-restored window.
+            await RefreshUpdateStatusAsync(_lifetime.Token);
             await LoadAsync(_lifetime.Token);
             _loaded = true;
             await CompleteUpdateAsync(_lifetime.Token);
@@ -93,6 +99,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             });
             await SetBannerAsync("error.request.failed", ErrorMessage.Describe(error));
         }
+        finally
+        {
+            _initializing = false;
+        }
     }
 
     /// <summary>
@@ -109,7 +119,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         await Settings.LoadCookiesAsync();
         await Settings.LoadSystemInfoAsync();
         await Add.LoadAsync(cancellationToken);
-        await RefreshUpdateStatusAsync(cancellationToken);
     }
 
     /// <summary>
@@ -151,14 +160,17 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             if (connected)
             {
                 ClearBanner();
+                if (_initializing)
+                {
+                    // The first initialization loads the state itself. A
+                    // reconnect after its failure goes through the path below.
+                    return;
+                }
                 // The snapshot is refreshed before this event, but cookies and
                 // the update block are separate requests. Reloading them here
                 // makes a reconnect show the current state instead of the one
                 // from before the connection was lost.
-                if (_loaded)
-                {
-                    _ = ReloadAfterReconnectAsync();
-                }
+                _ = ReloadAfterReconnectAsync();
                 return;
             }
             SetBanner("core.disconnected", Localizer.Instance["status.reconnecting"]);
@@ -167,16 +179,44 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private async Task ReloadAfterReconnectAsync()
     {
+        if (_reloading)
+        {
+            return;
+        }
+        _reloading = true;
         try
         {
-            await Settings.LoadCookiesAsync();
-            await Settings.LoadSystemInfoAsync();
-            await RefreshUpdateStatusAsync(CancellationToken.None);
+            var token = _lifetime?.Token ?? CancellationToken.None;
+            if (!_loaded)
+            {
+                // The first connection failed before the page was filled. A
+                // successful reconnect must complete the same initialization,
+                // otherwise the window stays on an empty shell.
+                await RefreshUpdateStatusAsync(token);
+                await LoadAsync(token);
+                _loaded = true;
+                await CompleteUpdateAsync(token);
+            }
+            else
+            {
+                await Settings.LoadCookiesAsync();
+                await Settings.LoadSystemInfoAsync();
+                await RefreshUpdateStatusAsync(token);
+                await Add.LoadAsync(token);
+            }
         }
-        catch (Exception)
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception error)
         {
             // The connection can drop again while these requests run. The next
             // reconnect repeats the reload.
+            await SetBannerAsync("error.request.failed", ErrorMessage.Describe(error));
+        }
+        finally
+        {
+            _reloading = false;
         }
     }
 
@@ -223,8 +263,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                     // core, so the jar list follows the same snapshot instead of
                     // a local guess. The output folder lives in the parameters
                     // card, so it follows the change too.
-                    _ = Settings.LoadCookiesAsync();
-                    _ = Add.Parameters.LoadAsync(CancellationToken.None);
+                    _ = ReloadSettingsSideEffectsAsync();
                 }
             }
             if (value.KindCase == Event.KindOneofCase.UpdateChanged)
@@ -244,7 +283,29 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         });
     }
 
-    /// <summary>Routes one status to the settings block and the overlay.</summary>
+    /// <summary>
+    /// Reloads the state that a settings event does not carry directly.
+    ///
+    /// Cookies and the active output folder are separate core reads, so they
+    /// follow a settings change asynchronously. The helper contains any failure
+    /// so a transient connection loss cannot become an unobserved task error.
+    /// </summary>
+    private async Task ReloadSettingsSideEffectsAsync()
+    {
+        try
+        {
+            await Settings.LoadCookiesAsync();
+            await Add.Parameters.LoadAsync(CancellationToken.None);
+        }
+        catch (Exception)
+        {
+            // The next settings event or reconnect reloads both blocks again.
+        }
+    }
+
+    /// <summary>
+    /// Routes one status to the settings block and the overlay.
+    /// </summary>
     private void ApplyUpdate(UpdateStatusDto status)
     {
         Settings.ApplyUpdate(status);

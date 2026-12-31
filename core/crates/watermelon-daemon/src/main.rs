@@ -75,6 +75,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
 
     let data_dir = arguments.data_dir.clone().unwrap_or_else(paths::data_dir);
     std::fs::create_dir_all(&data_dir).map_err(|error| error.to_string())?;
+    let data_dir = std::path::absolute(&data_dir).unwrap_or(data_dir);
 
     let lock_path = data_dir.join("core.lock");
     let lock = InstanceLock::acquire(&lock_path)
@@ -210,6 +211,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
     services::ensure_previews(&context).await?;
     services::load_active_toolchain(&context).await?;
     services::recover_interrupted(&context).await?;
+    services::seed_progress(&context).await?;
 
     if arguments.install_toolchain {
         let sink: ProgressSink = Arc::new(print_install_progress);

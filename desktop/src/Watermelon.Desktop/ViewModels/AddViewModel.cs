@@ -212,6 +212,7 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
             return;
         }
         _statusTimer?.Cancel();
+        _statusTimer?.Dispose();
         _statusTimer = new CancellationTokenSource();
         _ = ClearQueuedStatusAsync(_statusTimer.Token);
     }
@@ -285,8 +286,10 @@ public sealed partial class AddViewModel : ViewModelBase, IDisposable
     {
         _statusTimer?.Cancel();
         _statusTimer?.Dispose();
+        _statusTimer = null;
         Downloads.PropertyChanged -= OnDownloadsPropertyChanged;
         Parameters.PropertyChanged -= OnParametersPropertyChanged;
+        Downloads.Dispose();
         Parameters.Dispose();
     }
 }

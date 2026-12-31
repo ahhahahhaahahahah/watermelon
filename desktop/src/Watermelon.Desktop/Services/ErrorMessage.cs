@@ -166,6 +166,9 @@ public static class ErrorMessage
     private static string ForMessage(string message)
     {
         if (message.Contains("core is not connected", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("the core connection is closed", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("core connection is closed", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("core is shutting down", StringComparison.OrdinalIgnoreCase)
             || message.Contains("incompatible protocol", StringComparison.OrdinalIgnoreCase)
             || message.Contains("cannot connect to the core", StringComparison.OrdinalIgnoreCase))
         {

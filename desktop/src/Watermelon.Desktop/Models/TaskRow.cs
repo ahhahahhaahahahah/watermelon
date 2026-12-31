@@ -11,14 +11,12 @@ namespace Watermelon.Desktop.Models;
 ///
 /// One card renders one item: an entry of a playlist or a single video. The row
 /// owns every label the downloads section shows and loads its preview once per
-/// path. The bitmap is cached because a progress tick rebinds the template
-/// without changing the image.
+/// path. The bitmap is owned by the row and disposed with it, so a removed card
+/// never leaves an image in memory or hands a disposed bitmap to another card.
 /// </summary>
-public sealed partial class TaskRow : ObservableObject
+public sealed partial class TaskRow : ObservableObject, IDisposable
 {
     private static readonly SemaphoreSlim PreviewGate = new(4, 4);
-    private static readonly Dictionary<string, Bitmap> PreviewCache =
-        new(StringComparer.OrdinalIgnoreCase);
 
     private ulong _speedBytesPerSecond;
     private ulong _etaSeconds;
@@ -27,6 +25,7 @@ public sealed partial class TaskRow : ObservableObject
     private string _errorDetail = string.Empty;
     private string _requestedPreview = string.Empty;
     private bool _previewFailed;
+    private bool _disposed;
 
     [ObservableProperty]
     private string _title = string.Empty;
@@ -65,12 +64,15 @@ public sealed partial class TaskRow : ObservableObject
     {
         Id = dto.Id;
         JobId = dto.JobId;
+        Index = dto.Index;
         Update(dto);
     }
 
     public string Id { get; }
 
     public string JobId { get; }
+
+    public uint Index { get; }
 
     /// <summary>True when the preview image is decoded and ready to draw.</summary>
     public bool HasPreview => Preview is not null;
@@ -113,9 +115,9 @@ public sealed partial class TaskRow : ObservableObject
     /// A finished row shows the title and the state label alone, so a completed
     /// download never leaves a full progress bar or a stale speed behind.
     /// </summary>
-    public bool ShowProgress => State is "running" or "paused" or "interrupted";
+    public bool ShowProgress => State is "running" or "finalizing" or "paused" or "interrupted";
 
-    public bool CanPause => State is "pending" or "queued" or "running";
+    public bool CanPause => State is "pending" or "queued" or "running" or "finalizing";
 
     public bool CanResume => State is "paused" or "interrupted" or "failed" or "completed_with_errors";
 
@@ -126,17 +128,29 @@ public sealed partial class TaskRow : ObservableObject
     /// partial files. A finished row is only removed from the list, because the
     /// downloaded file and its library record are a result the user keeps.
     /// </summary>
-    public string RemoveTip => State is "pending" or "queued" or "running" or "paused" or "interrupted"
+    public string RemoveTip => State is "pending" or "queued" or "running" or "finalizing"
+        or "paused" or "interrupted"
         ? Localizer.Instance["downloads.cancel"]
         : Localizer.Instance["downloads.remove"];
 
     public void Update(TaskDto dto)
     {
+        if (_disposed)
+        {
+            return;
+        }
         Title = string.IsNullOrWhiteSpace(dto.Title) ? dto.Url : dto.Title;
         State = dto.State;
         PreviewReady = dto.PreviewReady;
-        LibraryEntryId = dto.LibraryEntryId;
-        PrimaryPath = dto.PrimaryPath;
+        if (!string.IsNullOrEmpty(dto.LibraryEntryId))
+        {
+            LibraryEntryId = dto.LibraryEntryId;
+            PrimaryPath = dto.PrimaryPath;
+        }
+        else if (!string.IsNullOrEmpty(dto.PrimaryPath))
+        {
+            PrimaryPath = dto.PrimaryPath;
+        }
         _errorCode = dto.Error?.Code ?? string.Empty;
         _errorDetail = dto.Error?.Message ?? string.Empty;
         ErrorMessage = _errorCode.Length == 0
@@ -154,6 +168,10 @@ public sealed partial class TaskRow : ObservableObject
     /// <summary>Records the library entry that owns the finished file.</summary>
     public void SetLibrary(string entryId, string primaryPath)
     {
+        if (_disposed)
+        {
+            return;
+        }
         LibraryEntryId = entryId;
         // An entry without a resolved path must clear the previous one. Keeping
         // a stale path would let the card open a file that belongs to another
@@ -164,6 +182,10 @@ public sealed partial class TaskRow : ObservableObject
 
     public void UpdateProgress(TaskProgressDto progress)
     {
+        if (_disposed)
+        {
+            return;
+        }
         ApplyProgress(progress);
         NotifyComputed();
     }
@@ -218,26 +240,15 @@ public sealed partial class TaskRow : ObservableObject
     {
         if (string.IsNullOrEmpty(path))
         {
-            Preview = null;
-            _previewFailed = false;
+            ReplacePreview(null, false);
             NotifyPreview();
             return;
         }
-        lock (PreviewCache)
-        {
-            if (PreviewCache.TryGetValue(path, out var cached))
-            {
-                Preview = cached;
-                _previewFailed = false;
-                NotifyPreview();
-                return;
-            }
-        }
-        Bitmap? bitmap = null;
+        byte[]? bytes = null;
         await PreviewGate.WaitAsync();
         try
         {
-            var bytes = await Task.Run(() =>
+            bytes = await Task.Run(() =>
             {
                 try
                 {
@@ -248,43 +259,41 @@ public sealed partial class TaskRow : ObservableObject
                     return null;
                 }
             });
-            if (bytes is not null)
-            {
-                try
-                {
-                    bitmap = new Bitmap(new MemoryStream(bytes));
-                }
-                catch (Exception)
-                {
-                    bitmap = null;
-                }
-            }
-            if (bitmap is not null)
-            {
-                lock (PreviewCache)
-                {
-                    PreviewCache[path] = bitmap;
-                    // The cache is a memory bound, not a history: a long session
-                    // must not keep every preview it ever decoded.
-                    while (PreviewCache.Count > 256)
-                    {
-                        var oldest = PreviewCache.Keys.First();
-                        PreviewCache.Remove(oldest);
-                    }
-                }
-            }
         }
         finally
         {
             PreviewGate.Release();
         }
-        if (!string.Equals(path, _requestedPreview, StringComparison.OrdinalIgnoreCase))
+        if (_disposed || !string.Equals(path, _requestedPreview, StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
-        Preview = bitmap;
-        _previewFailed = bitmap is null;
+        Bitmap? bitmap = null;
+        if (bytes is not null)
+        {
+            try
+            {
+                bitmap = new Bitmap(new MemoryStream(bytes));
+            }
+            catch (Exception)
+            {
+                bitmap = null;
+            }
+        }
+        ReplacePreview(bitmap, bitmap is null);
         NotifyPreview();
+    }
+
+    /// <summary>Replaces the owned bitmap and releases the previous one.</summary>
+    private void ReplacePreview(Bitmap? bitmap, bool failed)
+    {
+        var previous = Preview;
+        Preview = bitmap;
+        _previewFailed = failed;
+        if (previous is not null && !ReferenceEquals(previous, bitmap))
+        {
+            previous.Dispose();
+        }
     }
 
     private void NotifyPreview()
@@ -317,5 +326,16 @@ public sealed partial class TaskRow : ObservableObject
         }
         OnPropertyChanged(nameof(StateLabel));
         OnPropertyChanged(nameof(RemoveTip));
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+        _disposed = true;
+        _requestedPreview = string.Empty;
+        ReplacePreview(null, false);
     }
 }

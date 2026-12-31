@@ -335,16 +335,18 @@ async fn run(arguments: Arguments) -> Result<(), String> {
             .await?,
         )?,
         Command::Probe { url } => {
+            let mut events = client.subscribe();
             let probe_id = start_probe(&client, probe_run_request::Source::Url(url)).await?;
-            wait_probe(&client, &probe_id).await?;
+            wait_probe(&mut events, &probe_id).await?;
         }
         Command::Search { query, limit } => {
+            let mut events = client.subscribe();
             let probe_id = start_probe(
                 &client,
                 probe_run_request::Source::Search(SearchSourceDto { query, limit }),
             )
             .await?;
-            wait_probe(&client, &probe_id).await?;
+            wait_probe(&mut events, &probe_id).await?;
         }
         Command::Add {
             url,
@@ -355,8 +357,9 @@ async fn run(arguments: Arguments) -> Result<(), String> {
             let Some(quality) = Quality::parse(&quality) else {
                 return Err(format!("unknown quality `{quality}`"));
             };
+            let mut events = client.subscribe();
             let probe_id = start_probe(&client, probe_run_request::Source::Url(url)).await?;
-            wait_probe(&client, &probe_id).await?;
+            wait_probe(&mut events, &probe_id).await?;
             let response = call(
                 &client,
                 Request {
@@ -893,8 +896,10 @@ fn describe_update(status: &watermelon_ipc::proto::UpdateStatusDto) -> String {
     line
 }
 
-async fn wait_probe(client: &IpcClient, probe_id: &str) -> Result<(), String> {
-    let mut events = client.subscribe();
+async fn wait_probe(
+    events: &mut tokio::sync::broadcast::Receiver<watermelon_ipc::proto::Event>,
+    probe_id: &str,
+) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());

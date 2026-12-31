@@ -183,9 +183,9 @@ impl TaskState {
             // attempt without a new user action.
             Running => matches!(
                 next,
-                Pending | Finalizing | Failed | Paused | Canceling | Interrupted
+                Pending | Finalizing | Failed | Paused | Canceled | Canceling | Interrupted
             ),
-            Finalizing => matches!(next, Completed | Failed | Interrupted),
+            Finalizing => matches!(next, Completed | Failed | Interrupted | Canceled),
             Failed => matches!(next, Pending | Canceled),
             Paused => matches!(next, Pending | Canceled),
             Interrupted => matches!(next, Pending | Failed | Canceled),

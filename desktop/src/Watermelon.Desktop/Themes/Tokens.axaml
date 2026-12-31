@@ -36,6 +36,25 @@
       <SolidColorBrush x:Key="WarningBrush" Color="#D97706" />
       <SolidColorBrush x:Key="InfoBrush" Color="#2563EB" />
       <SolidColorBrush x:Key="Overlay" Color="#66000000" />
+      <!-- Fluent accent controls in the brand palette. -->
+      <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="#22C55E" />
+      <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#16A34A" />
+      <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="#15803D" />
+      <SolidColorBrush x:Key="ToggleSwitchStrokeOn" Color="#22C55E" />
+      <SolidColorBrush x:Key="ToggleSwitchStrokeOnPointerOver" Color="#16A34A" />
+      <SolidColorBrush x:Key="ToggleSwitchStrokeOnPressed" Color="#15803D" />
+      <SolidColorBrush x:Key="ToggleSwitchKnobFillOn" Color="#FFFFFF" />
+      <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPointerOver" Color="#FFFFFF" />
+      <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPressed" Color="#FFFFFF" />
+      <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillChecked" Color="#22C55E" />
+      <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeChecked" Color="#22C55E" />
+      <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundChecked" Color="#FFFFFF" />
+      <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" Color="#16A34A" />
+      <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedPointerOver" Color="#16A34A" />
+      <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPointerOver" Color="#FFFFFF" />
+      <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPressed" Color="#15803D" />
+      <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedPressed" Color="#15803D" />
+      <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPressed" Color="#FFFFFF" />
     </ResourceDictionary>
     <ResourceDictionary x:Key="Dark">
       <SolidColorBrush x:Key="AppBackground" Color="#0B0F0C" />
@@ -54,6 +73,25 @@
       <SolidColorBrush x:Key="WarningBrush" Color="#FBBF24" />
       <SolidColorBrush x:Key="InfoBrush" Color="#60A5FA" />
       <SolidColorBrush x:Key="Overlay" Color="#99000000" />
+      <!-- Fluent accent controls in the brand palette. -->
+      <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="#4ADE80" />
+      <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#22C55E" />
+      <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="#16A34A" />
+      <SolidColorBrush x:Key="ToggleSwitchStrokeOn" Color="#4ADE80" />
+      <SolidColorBrush x:Key="ToggleSwitchStrokeOnPointerOver" Color="#22C55E" />
+      <SolidColorBrush x:Key="ToggleSwitchStrokeOnPressed" Color="#16A34A" />
+      <SolidColorBrush x:Key="ToggleSwitchKnobFillOn" Color="#052E16" />
+      <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPointerOver" Color="#052E16" />
+      <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPressed" Color="#052E16" />
+      <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillChecked" Color="#4ADE80" />
+      <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeChecked" Color="#4ADE80" />
+      <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundChecked" Color="#052E16" />
+      <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" Color="#22C55E" />
+      <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedPointerOver" Color="#22C55E" />
+      <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPointerOver" Color="#052E16" />
+      <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPressed" Color="#16A34A" />
+      <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedPressed" Color="#16A34A" />
+      <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPressed" Color="#052E16" />
     </ResourceDictionary>
   </ResourceDictionary.ThemeDictionaries>
 

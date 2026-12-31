@@ -17,7 +17,7 @@ namespace Watermelon.Desktop.ViewModels;
 /// rebuilding the list. A card is hidden until its preview attempt finished;
 /// the core sends the change that makes it visible.
 /// </summary>
-public sealed partial class DownloadsViewModel : ViewModelBase
+public sealed partial class DownloadsViewModel : ViewModelBase, IDisposable
 {
     private readonly CoreHostService _host;
     /// <summary>
@@ -28,7 +28,8 @@ public sealed partial class DownloadsViewModel : ViewModelBase
     /// not, and the open and reveal actions would disappear.
     /// </summary>
     private readonly Dictionary<string, (string EntryId, string Path)> _library = new(StringComparer.Ordinal);
-    private int _loadVersion;
+    private bool _loadInFlight;
+    private bool _loadAgain;
 
     [ObservableProperty]
     private string _error = string.Empty;
@@ -55,37 +56,51 @@ public sealed partial class DownloadsViewModel : ViewModelBase
     }
 
     /// <summary>True while at least one task is transferring data.</summary>
-    public bool IsDownloading => Tasks.Any(task => task.State == "running");
+    public bool IsDownloading => Tasks.Any(task => task.State is "running" or "finalizing");
 
     /// <summary>
     /// Loads the newest task cards.
     ///
-    /// A snapshot can arrive while an earlier load is still running, so only the
-    /// newest answer is applied. The continuation stays on the caller's context:
-    /// the collection is bound to the UI and must be mutated from it.
+    /// A snapshot or a reconnect can request a reload while another one is in
+    /// flight. The second request marks the current load dirty instead of
+    /// starting a parallel request; the loop repeats once and applies only the
+    /// newest answer on the UI thread.
     /// </summary>
     public async Task LoadAsync(CancellationToken cancellationToken)
     {
-        var version = ++_loadVersion;
+        if (_loadInFlight)
+        {
+            _loadAgain = true;
+            return;
+        }
+        _loadInFlight = true;
         try
         {
-            var response = Responses.EnsureSuccess(
-                await _host.CallAsync(Requests.RecentTasks(300), cancellationToken));
-            if (version != _loadVersion)
+            do
             {
-                return;
-            }
-            if (response.KindCase == Response.KindOneofCase.Tasks)
-            {
-                Reconcile(response.Tasks.Tasks);
-            }
+                _loadAgain = false;
+                try
+                {
+                    var response = Responses.EnsureSuccess(
+                        await _host.CallAsync(Requests.RecentTasks(300), cancellationToken));
+                    if (response.KindCase == Response.KindOneofCase.Tasks)
+                    {
+                        Reconcile(response.Tasks.Tasks);
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (Exception error)
+                {
+                    Error = ErrorMessage.Describe(error);
+                }
+            } while (_loadAgain && !cancellationToken.IsCancellationRequested);
         }
-        catch (Exception error)
+        finally
         {
-            if (version == _loadVersion)
-            {
-                Error = error.Message;
-            }
+            _loadInFlight = false;
         }
     }
 
@@ -112,6 +127,10 @@ public sealed partial class DownloadsViewModel : ViewModelBase
                 row = new TaskRow(dto);
             }
             ordered.Add(row);
+        }
+        foreach (var removed in byId.Values)
+        {
+            removed.Dispose();
         }
         Tasks.Clear();
         foreach (var row in ordered)
@@ -175,6 +194,7 @@ public sealed partial class DownloadsViewModel : ViewModelBase
         Error = string.Empty;
         Tasks.Remove(task);
         _library.Remove(task.Id);
+        task.Dispose();
         NotifyTasksChanged();
         try
         {
@@ -183,7 +203,7 @@ public sealed partial class DownloadsViewModel : ViewModelBase
         }
         catch (Exception error)
         {
-            Error = error.Message;
+            Error = ErrorMessage.Describe(error);
             await LoadAsync(CancellationToken.None);
         }
     }
@@ -197,7 +217,7 @@ public sealed partial class DownloadsViewModel : ViewModelBase
         }
         catch (Exception error)
         {
-            Error = error.Message;
+            Error = ErrorMessage.Describe(error);
         }
     }
 
@@ -242,11 +262,21 @@ public sealed partial class DownloadsViewModel : ViewModelBase
         }
         else
         {
-            var siblings = Tasks.Count(task => task.JobId == dto.JobId);
-            var first = Tasks.FirstOrDefault(task => task.JobId == dto.JobId);
-            var index = first is null ? 0 : Tasks.IndexOf(first) + siblings;
             row = new TaskRow(dto);
-            Tasks.Insert(index, row);
+            var first = Tasks.FirstOrDefault(task => task.JobId == dto.JobId);
+            if (first is null)
+            {
+                Tasks.Insert(0, row);
+            }
+            else
+            {
+                var later = Tasks.FirstOrDefault(task =>
+                    task.JobId == dto.JobId && task.Index > row.Index);
+                var insertAt = later is not null
+                    ? Tasks.IndexOf(later)
+                    : Tasks.IndexOf(Tasks.Last(task => task.JobId == dto.JobId)) + 1;
+                Tasks.Insert(insertAt, row);
+            }
         }
         RestoreLibrary(row);
         NotifyTasksChanged();
@@ -305,18 +335,18 @@ public sealed partial class DownloadsViewModel : ViewModelBase
                 .FirstOrDefault(artifact => artifact.Kind is "video" or "audio")
                 ?? dto.Artifacts.FirstOrDefault();
             var path = primary?.AbsolutePath ?? string.Empty;
-            _library[dto.TaskId] = (dto.Id, path);
             var row = Tasks.FirstOrDefault(task => task.Id == dto.TaskId);
             if (row is null)
             {
                 return;
             }
+            _library[dto.TaskId] = (dto.Id, path);
             row.SetLibrary(dto.Id, path);
             NotifyTasksChanged();
         }
         catch (Exception error)
         {
-            Error = error.Message;
+            Error = ErrorMessage.Describe(error);
         }
     }
 
@@ -329,21 +359,22 @@ public sealed partial class DownloadsViewModel : ViewModelBase
         }
         Tasks.Remove(row);
         _library.Remove(id);
+        row.Dispose();
         NotifyTasksChanged();
     }
 
     private void RemoveJob(string jobId)
     {
-        foreach (var task in Tasks.Where(task => task.JobId == jobId))
-        {
-            _library.Remove(task.Id);
-        }
         for (var index = Tasks.Count - 1; index >= 0; index--)
         {
-            if (Tasks[index].JobId == jobId)
+            if (Tasks[index].JobId != jobId)
             {
-                Tasks.RemoveAt(index);
+                continue;
             }
+            var row = Tasks[index];
+            _library.Remove(row.Id);
+            Tasks.RemoveAt(index);
+            row.Dispose();
         }
         NotifyTasksChanged();
     }
@@ -367,5 +398,15 @@ public sealed partial class DownloadsViewModel : ViewModelBase
             task.RefreshLocalization();
         }
         base.RefreshLocalization();
+    }
+
+    public void Dispose()
+    {
+        foreach (var task in Tasks)
+        {
+            task.Dispose();
+        }
+        Tasks.Clear();
+        _library.Clear();
     }
 }

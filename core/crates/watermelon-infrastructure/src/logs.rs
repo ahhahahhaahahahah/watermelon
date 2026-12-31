@@ -95,8 +95,18 @@ fn redact_userinfo(text: &str) -> String {
 /// must stay readable. Only a marker followed by `:` or `=` starts a value, and
 /// that value is replaced up to the end of the line.
 fn redact(text: &str) -> String {
-    let text = redact_userinfo(text);
-    let lowercase = text.to_ascii_lowercase();
+    text.split('\n')
+        .map(|line| redact_line(&redact_userinfo(line)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Redacts credential values in one line.
+///
+/// Every marker whose value starts after `:` or `=` is replaced up to the end
+/// of the line. Replacing only the first match would leak a second credential
+/// on the same diagnostic line.
+fn redact_line(line: &str) -> String {
     let markers = [
         "cookie",
         "authorization",
@@ -107,23 +117,40 @@ fn redact(text: &str) -> String {
         "api_key",
         "apikey",
     ];
+    let lower = line.to_ascii_lowercase();
+    let mut best: Option<(usize, usize)> = None;
     for marker in markers {
-        let Some(position) = lowercase.find(marker) else {
-            continue;
-        };
-        let after_marker = position + marker.len();
-        let rest = &text[after_marker..];
-        let trimmed = rest.trim_start();
-        if !trimmed.starts_with(':') && !trimmed.starts_with('=') {
-            continue;
+        let mut from = 0usize;
+        while let Some(relative) = lower[from..].find(marker) {
+            let position = from + relative;
+            let boundary = position == 0 || !line.as_bytes()[position - 1].is_ascii_alphanumeric();
+            if boundary {
+                let after = position + marker.len();
+                let rest = &line[after..];
+                let trimmed = rest.trim_start();
+                if let Some(first) = trimmed.chars().next() {
+                    if first == ':' || first == '=' {
+                        let separator = after + (rest.len() - trimmed.len());
+                        if best.map(|(current, _)| position < current).unwrap_or(true) {
+                            best = Some((position, separator));
+                        }
+                        break;
+                    }
+                }
+            }
+            from = position + marker.len();
+            if from >= lower.len() {
+                break;
+            }
         }
-        let Some(separator) = rest.find([':', '=']) else {
-            continue;
-        };
-        let split = after_marker + separator;
-        return format!("{} [redacted]", &text[..=split]);
     }
-    text
+    let Some((_, separator)) = best else {
+        return line.to_string();
+    };
+    let mut output = String::with_capacity(line.len() + 16);
+    output.push_str(&line[..=separator]);
+    output.push_str(" [redacted]");
+    output
 }
 
 fn truncate(text: &str) -> String {

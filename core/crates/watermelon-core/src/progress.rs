@@ -10,13 +10,22 @@ use std::sync::Mutex;
 use chrono::Utc;
 use watermelon_domain::{JobId, JobProgress, TaskId, TaskProgress};
 
+/// One finished task contribution.
+///
+/// Results are keyed by task id instead of being accumulated into counters:
+/// retrying a failed task, removing a card or cancelling an item must remove
+/// exactly that task's contribution and never leave a stale count behind.
+#[derive(Clone, Copy)]
+struct FinishedTask {
+    failed: bool,
+    downloaded: u64,
+    total: u64,
+}
+
 #[derive(Default)]
 struct JobCounters {
-    completed: u64,
-    failed: u64,
     total: u64,
-    finished_downloaded: u64,
-    finished_total: u64,
+    finished: HashMap<TaskId, FinishedTask>,
 }
 
 pub struct ProgressCache {
@@ -75,14 +84,47 @@ impl ProgressCache {
             tasks.remove(&task_id);
         }
         if let Ok(mut jobs) = self.jobs.lock() {
-            let counters = jobs.entry(job).or_default();
-            if failed {
-                counters.failed += 1;
-            } else {
-                counters.completed += 1;
+            jobs.entry(job).or_default().finished.insert(
+                task_id,
+                FinishedTask {
+                    failed,
+                    downloaded,
+                    total,
+                },
+            );
+        }
+    }
+
+    /// Stores a finished task contribution restored from the database.
+    ///
+    /// A restart loses live observations and the in-memory finished map. The
+    /// caller seeds every completed or failed task so job counters remain true
+    /// without touching the database on each progress tick.
+    pub fn seed_finished(&self, task_id: TaskId, job: JobId, failed: bool) {
+        if let Ok(mut jobs) = self.jobs.lock() {
+            jobs.entry(job).or_default().finished.insert(
+                task_id,
+                FinishedTask {
+                    failed,
+                    downloaded: 0,
+                    total: 0,
+                },
+            );
+        }
+    }
+
+    /// Removes every trace of one task from a job.
+    ///
+    /// Used when a task is retried, removed or cancelled: the task is no longer
+    /// a result of the job, so its old completed/failed contribution must go.
+    pub fn task_cleared(&self, task_id: TaskId, job: JobId) {
+        if let Ok(mut tasks) = self.tasks.lock() {
+            tasks.remove(&task_id);
+        }
+        if let Ok(mut jobs) = self.jobs.lock() {
+            if let Some(counters) = jobs.get_mut(&job) {
+                counters.finished.remove(&task_id);
             }
-            counters.finished_downloaded = counters.finished_downloaded.saturating_add(downloaded);
-            counters.finished_total = counters.finished_total.saturating_add(total);
         }
     }
 
@@ -95,10 +137,23 @@ impl ProgressCache {
         let tasks = self.tasks.lock().ok()?;
         let jobs = self.jobs.lock().ok()?;
         let counters = jobs.get(&job);
-        let mut speed = 0u64;
-        let mut downloaded = counters.map(|value| value.finished_downloaded).unwrap_or(0);
-        let mut total = counters.map(|value| value.finished_total).unwrap_or(0);
+        let mut completed = 0u64;
+        let mut failed = 0u64;
+        let mut downloaded = 0u64;
+        let mut total = 0u64;
+        if let Some(counters) = counters {
+            for finished in counters.finished.values() {
+                if finished.failed {
+                    failed += 1;
+                } else {
+                    completed += 1;
+                }
+                downloaded = downloaded.saturating_add(finished.downloaded);
+                total = total.saturating_add(finished.total);
+            }
+        }
         let mut total_tasks = counters.map(|value| value.total).unwrap_or(0);
+        let mut speed = 0u64;
         let mut live = false;
         for progress in tasks.values().filter(|value| value.job_id == job) {
             live = true;
@@ -112,8 +167,6 @@ impl ProgressCache {
         if counters.is_none() && !live {
             return None;
         }
-        let completed = counters.map(|value| value.completed).unwrap_or(0);
-        let failed = counters.map(|value| value.failed).unwrap_or(0);
         let remaining = total_tasks.saturating_sub(completed + failed);
         let eta = if total_tasks > 0 && remaining == 0 {
             Some(0)

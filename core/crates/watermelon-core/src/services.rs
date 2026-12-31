@@ -884,6 +884,32 @@ pub async fn recover_interrupted(context: &CoreContext) -> Result<u64, String> {
     Ok(count)
 }
 
+/// Rebuilds job progress counters from tasks stored before a restart.
+///
+/// Job progress lives in memory because engine ticks are too frequent for the
+/// database. After a restart the cache is empty, so every job total and every
+/// completed or failed task is seeded from the database once. Job cards and the
+/// CLI then report the same counters they reported before the restart.
+pub async fn seed_progress(context: &CoreContext) -> Result<(), String> {
+    let jobs = context
+        .store
+        .list_jobs(1000)
+        .await
+        .map_err(|error| error.to_string())?;
+    for job in jobs {
+        context.progress.set_job_total(job.id, job.manifest_total);
+    }
+    let finished = context
+        .tasks
+        .finished_task_states()
+        .await
+        .map_err(|error| error.to_string())?;
+    for (task_id, job_id, failed) in finished {
+        context.progress.seed_finished(task_id, job_id, failed);
+    }
+    Ok(())
+}
+
 /// Returns the active default profile, creating one when the database is empty.
 pub async fn default_profile(context: &CoreContext) -> Result<Profile, String> {
     let profiles = context

@@ -32,24 +32,44 @@ public sealed class CoreHost : IAsyncDisposable
         }
 
         var connected = await TryConnectAsync(cancellationToken).ConfigureAwait(false);
-        for (var attempt = 0; connected is null && attempt < 300; attempt++)
+        using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
         {
-            // The sidecar can exit without ever serving the pipe: another core
-            // may still hold the data directory while it shuts down. It is
-            // started again while the pipe stays silent, so a quick relaunch
-            // after a quit does not end in a missing core.
-            if (_daemon is null || _daemon.HasExited)
+            deadline.CancelAfter(TimeSpan.FromSeconds(25));
+            var token = deadline.Token;
+            for (var attempt = 0; connected is null && attempt < 300; attempt++)
             {
-                _daemon?.Dispose();
-                _daemon = null;
-                StartDaemon();
+                if (token.IsCancellationRequested)
+                {
+                    break;
+                }
+                // The sidecar can exit without ever serving the pipe: another core
+                // may still hold the data directory while it shuts down. It is
+                // started again while the pipe stays silent, so a quick relaunch
+                // after a quit does not end in a missing core.
+                if (_daemon is null || _daemon.HasExited)
+                {
+                    _daemon?.Dispose();
+                    _daemon = null;
+                    StartDaemon();
+                }
+                try
+                {
+                    await Task.Delay(100, token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                connected = await TryConnectAsync(token).ConfigureAwait(false);
             }
-            await Task.Delay(100, cancellationToken).ConfigureAwait(false);
-            connected = await TryConnectAsync(cancellationToken).ConfigureAwait(false);
         }
-
-        _client = connected ?? throw new InvalidOperationException(
-            "the core did not start; check the log in the data directory");
+        if (connected is null)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new InvalidOperationException(
+                "the core did not start; check the log in the data directory");
+        }
+        _client = connected;
         return _client;
     }
 
@@ -78,7 +98,11 @@ public sealed class CoreHost : IAsyncDisposable
     {
         try
         {
-            return await CoreConnection.ConnectAsync(_pipeName, cancellationToken).ConfigureAwait(false);
+            // A single local pipe attempt must not block for the full five
+            // second timeout: the caller retries while the core starts.
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            attempt.CancelAfter(TimeSpan.FromMilliseconds(800));
+            return await CoreConnection.ConnectAsync(_pipeName, attempt.Token).ConfigureAwait(false);
         }
         catch (Exception)
         {

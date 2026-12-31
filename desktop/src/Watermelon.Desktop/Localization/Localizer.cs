@@ -53,6 +53,7 @@ public sealed class Localizer : INotifyPropertyChanged
         ["settings.proxy"] = ("Proxy", "Прокси"),
         ["settings.proxy_username"] = ("Username", "Пользователь"),
         ["settings.proxy_password"] = ("Password", "Пароль"),
+        ["settings.proxy_save"] = ("Save password", "Сохранить пароль"),
         ["settings.proxy_clear"] = ("Clear the stored password", "Удалить сохранённый пароль"),
         ["settings.proxy_bypass"] = ("Bypass hosts, comma separated", "Исключения, через запятую"),
         ["settings.proxy_test"] = ("Test proxy", "Проверить прокси"),

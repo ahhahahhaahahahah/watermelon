@@ -123,6 +123,7 @@ impl UpdateCoordinator {
         );
         self.publish_toolchain(&check).await;
 
+        let mut application_error: Option<String> = None;
         match release {
             Ok(release) => {
                 self.publish_application(&release).await;
@@ -138,8 +139,9 @@ impl UpdateCoordinator {
                             if let Err(failure) =
                                 write_restart_marker(&self.context.data_dir, &release.version)
                             {
+                                let code = failure.code.to_string();
                                 self.fail_application(failure).await;
-                                return self.status().await;
+                                application_error = Some(code);
                             } else {
                                 // The installer is started by the daemon entry
                                 // point after every resource is released.
@@ -154,23 +156,27 @@ impl UpdateCoordinator {
                             }
                         }
                         Err(failure) => {
+                            let code = failure.code.to_string();
                             self.fail_application(failure).await;
-                            return self.status().await;
+                            application_error = Some(code);
                         }
                     }
                 }
             }
             Err(failure) => {
+                let code = failure.code.to_string();
                 self.fail_application(failure).await;
-                return self.status().await;
+                application_error = Some(code);
             }
         }
 
-        // No restart is pending, so the toolchain can be updated in place.
+        // The toolchain is an independent channel. A failure to reach the
+        // application release must not leave the tools on an old version.
         self.set_state(UpdateState::InstallingToolchain).await;
         let events = self.context.events.clone();
         let sink: ProgressSink =
             Arc::new(move |step| events.publish(services::install_progress_event(step)));
+        let mut toolchain_error: Option<String> = None;
         match services::install_toolchain(&self.context, sink, self.shutdown.clone()).await {
             Ok(outcome) => {
                 let changed = outcome.changed_components.clone();
@@ -183,8 +189,6 @@ impl UpdateCoordinator {
                         set_id,
                         error: String::new(),
                     };
-                    status.state = UpdateState::Completed;
-                    status.error.clear();
                 })
                 .await;
             }
@@ -195,12 +199,22 @@ impl UpdateCoordinator {
                 );
                 self.mutate(|status| {
                     status.toolchain.error = "toolchain.install".to_string();
-                    status.state = UpdateState::Failed;
-                    status.error = "toolchain.install".to_string();
                 })
                 .await;
+                toolchain_error = Some("toolchain.install".to_string());
             }
         }
+
+        self.mutate(|status| {
+            if let Some(code) = application_error.or(toolchain_error) {
+                status.state = UpdateState::Failed;
+                status.error = code;
+            } else {
+                status.state = UpdateState::Completed;
+                status.error.clear();
+            }
+        })
+        .await;
 
         self.status().await
     }

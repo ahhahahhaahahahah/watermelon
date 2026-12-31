@@ -1,9 +1,9 @@
 //! Scheduler.
 //!
 //! One task owns the queue. It materializes tasks from manifests in a bounded
-//! window, respects global and per-host limits, starts engines, finalizes files
-//! and applies retry policy. Task pickup is atomic because the pending query and
-//! the state update happen under the same database lock.
+//! window, runs a bounded number of engine processes at once, starts engines,
+//! finalizes files and applies retry policy. Task pickup is atomic because the
+//! pending query and the state update happen under the same database lock.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -18,8 +18,8 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use watermelon_application::{FinalizeRequest, Finalizer};
 use watermelon_domain::{
-    EngineErrorInfo, EngineErrorKind, ErrorInfo, JobId, JobState, Task, TaskId, TaskState,
-    TransferPhase,
+    EngineErrorInfo, EngineErrorKind, ErrorInfo, JobId, JobState, LibraryEntry, Task, TaskId,
+    TaskState, TransferPhase,
 };
 use watermelon_engine_api::{DownloadRequest, Engine, EngineEvent, EventSink, SharedSink};
 use watermelon_ports::{CoreEvent, LogEntry, LogLevel};
@@ -33,6 +33,12 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 /// into rows in bounded batches instead of one huge transaction.
 const MATERIALIZE_BATCH: usize = 500;
 const MAX_ATTEMPTS: u32 = 4;
+/// Maximum number of engine processes that may run at once.
+///
+/// Each task starts its own process tree (yt-dlp, FFmpeg, aria2). A large
+/// playlist waits in the queue instead of spawning hundreds of processes and
+/// exhausting memory and file handles; the next task starts as a slot frees.
+const MAX_CONCURRENT_TASKS: usize = 4;
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
 /// Upper bound for waiting on a cancelled runner before its staging is removed.
 const REMOVE_GRACE: Duration = Duration::from_secs(15);
@@ -317,11 +323,11 @@ impl Scheduler {
         Ok(())
     }
 
-    /// Starts every pending task.
+    /// Starts pending tasks up to the global concurrency limit.
     ///
-    /// The scheduler does not cap concurrency: a job materializes and starts all
-    /// of its tasks, and the operating system and the engine own the actual
-    /// resource usage.
+    /// Each task owns an engine process tree. A bounded number runs at once so
+    /// a large playlist waits in the queue instead of exhausting resources; the
+    /// next pending task starts on a later tick when a slot frees.
     async fn fill(&mut self) {
         let now = Instant::now();
         let pending = match self.context.tasks.pending_tasks().await {
@@ -336,6 +342,9 @@ impl Scheduler {
         };
 
         for task in pending {
+            if self.active.len() >= MAX_CONCURRENT_TASKS {
+                break;
+            }
             if let Some(at) = self.retry_at.get(&task.id) {
                 if *at > now {
                     continue;
@@ -388,6 +397,9 @@ impl Scheduler {
                         failed.finished_at = Some(Utc::now());
                         let _ = self.context.tasks.update_task(&failed).await;
                         self.context.events.publish(CoreEvent::TaskChanged(failed));
+                        self.context
+                            .progress
+                            .task_finished(task.id, task.job_id, true, 0, 0);
                         self.settle_job(task.job_id).await;
                         return Ok(());
                     }
@@ -416,6 +428,9 @@ impl Scheduler {
             failed.finished_at = Some(Utc::now());
             let _ = self.context.tasks.update_task(&failed).await;
             self.context.events.publish(CoreEvent::TaskChanged(failed));
+            self.context
+                .progress
+                .task_finished(task.id, task.job_id, true, 0, 0);
             self.settle_job(task.job_id).await;
             return Ok(());
         };
@@ -447,6 +462,9 @@ impl Scheduler {
                 failed.finished_at = Some(Utc::now());
                 let _ = self.context.tasks.update_task(&failed).await;
                 self.context.events.publish(CoreEvent::TaskChanged(failed));
+                self.context
+                    .progress
+                    .task_finished(task.id, task.job_id, true, 0, 0);
                 self.settle_job(task.job_id).await;
                 return Ok(());
             }
@@ -672,9 +690,9 @@ impl Scheduler {
             .await
             .unwrap_or(0);
         if active > 0 {
-            if matches!(job.state, JobState::Paused | JobState::Interrupted) {
-                self.set_job_state(job_id, JobState::Queued).await;
-            }
+            // A pause or interruption is an explicit user state. A finishing
+            // sibling must not turn it back into Queued while another task is
+            // still winding down; resume_job performs that transition itself.
             return;
         }
         let paused = self
@@ -813,7 +831,14 @@ impl Scheduler {
         let Ok(tasks) = self
             .context
             .tasks
-            .tasks_in_states(job_id, &[TaskState::Pending, TaskState::Running])
+            .tasks_in_states(
+                job_id,
+                &[
+                    TaskState::Pending,
+                    TaskState::Running,
+                    TaskState::Finalizing,
+                ],
+            )
             .await
         else {
             return;
@@ -838,6 +863,7 @@ impl Scheduler {
             }
             let mut updated = task.clone();
             if updated.state.can_transition_to(TaskState::Paused) {
+                self.context.progress.task_cleared(task.id, task.job_id);
                 updated.state = TaskState::Paused;
                 updated.updated_at = Utc::now();
                 let _ = self.context.tasks.update_task(&updated).await;
@@ -882,6 +908,7 @@ impl Scheduler {
             let target = TaskState::Pending;
             let was_failed = updated.state == TaskState::Failed;
             if updated.state.can_transition_to(target) {
+                self.context.progress.task_cleared(task.id, job_id);
                 updated.state = target;
                 if was_failed {
                     updated.attempts = 0;
@@ -912,6 +939,7 @@ impl Scheduler {
                 &[
                     TaskState::Pending,
                     TaskState::Running,
+                    TaskState::Finalizing,
                     TaskState::Paused,
                     TaskState::Interrupted,
                     TaskState::Failed,
@@ -930,6 +958,7 @@ impl Scheduler {
             }
             let mut updated = task.clone();
             if updated.state.can_transition_to(TaskState::Canceled) {
+                self.context.progress.task_cleared(task.id, task.job_id);
                 updated.state = TaskState::Canceled;
                 updated.updated_at = Utc::now();
                 let _ = self.context.tasks.update_task(&updated).await;
@@ -949,6 +978,7 @@ impl Scheduler {
         }
         if let Ok(Some(task)) = self.context.tasks.get_task(task_id).await {
             if task.state.can_transition_to(TaskState::Canceled) {
+                self.context.progress.task_cleared(task.id, task.job_id);
                 let mut updated = task.clone();
                 updated.state = TaskState::Canceled;
                 updated.updated_at = Utc::now();
@@ -978,6 +1008,7 @@ impl Scheduler {
         };
         let mut updated = task.clone();
         if updated.state.can_transition_to(TaskState::Paused) {
+            self.context.progress.task_cleared(task.id, task.job_id);
             updated.state = TaskState::Paused;
             updated.updated_at = Utc::now();
             let _ = self.context.tasks.update_task(&updated).await;
@@ -993,6 +1024,7 @@ impl Scheduler {
         };
         let mut updated = task.clone();
         if updated.state.can_transition_to(TaskState::Pending) {
+            self.context.progress.task_cleared(task.id, task.job_id);
             updated.state = TaskState::Pending;
             updated.attempts = 0;
             updated.error = None;
@@ -1044,13 +1076,15 @@ impl Scheduler {
         if was_active {
             self.discard_library(task_id).await;
         }
+        self.discard_finalize_plan(task_id).await;
 
         self.context
             .tasks
             .delete_task(task_id)
             .await
             .map_err(|error| error.to_string())?;
-        self.context.previews.cache().remove(task_id);
+        self.context.previews.remove(task_id);
+        self.context.progress.task_cleared(task_id, job_id);
         self.context.events.publish(CoreEvent::TaskRemoved(task_id));
 
         let remaining = self
@@ -1093,25 +1127,24 @@ impl Scheduler {
             return;
         };
         for entry in entries {
-            for artifact in &entry.artifacts {
-                if let Ok(Some(root)) = self.context.output_roots.get(artifact.root_id).await {
-                    let path = root.path.join(artifact.relative_path.to_path_buf());
-                    if let Err(error) = self.context.shell.trash(&path) {
-                        self.context.logger.log(
-                            LogEntry::new(LogLevel::Warn, "scheduler", "file removal failed")
-                                .field("path", path.to_string_lossy().to_string())
-                                .field("error", error),
-                        );
-                    }
-                }
-            }
-            let _ = self.context.library.delete(entry.id).await;
+            discard_entry(&self.context, &entry).await;
         }
+    }
+
+    /// Discards a pending finalization journal and every target it already moved.
+    ///
+    /// Removing a task or a job while a finalizer is running must not leave
+    /// renamed files without a library row. Targets recorded by the journal are
+    /// owned by this task, so they are moved to the recycle bin before the plan
+    /// is dropped.
+    async fn discard_finalize_plan(&self, task_id: TaskId) {
+        discard_plan(&self.context, task_id).await;
     }
 
     async fn retry_task(&mut self, task_id: TaskId) {
         if let Ok(Some(task)) = self.context.tasks.get_task(task_id).await {
             if task.state.can_transition_to(TaskState::Pending) {
+                self.context.progress.task_cleared(task.id, task.job_id);
                 let mut updated = task.clone();
                 updated.state = TaskState::Pending;
                 updated.attempts = 0;
@@ -1137,6 +1170,7 @@ impl Scheduler {
         for task in tasks {
             let mut updated = task.clone();
             if updated.state.can_transition_to(TaskState::Pending) {
+                self.context.progress.task_cleared(task.id, job_id);
                 updated.state = TaskState::Pending;
                 updated.attempts = 0;
                 updated.error = None;
@@ -1192,8 +1226,8 @@ impl Scheduler {
             .map(|(task_id, _)| *task_id)
             .collect();
         let mut handles = Vec::with_capacity(task_ids.len());
-        for task_id in task_ids {
-            if let Some(mut active) = self.active.remove(&task_id) {
+        for task_id in &task_ids {
+            if let Some(mut active) = self.active.remove(task_id) {
                 active.stop_reason.store(STOP_CANCEL, Ordering::SeqCst);
                 active.cancel.cancel();
                 if let Some(handle) = active.handle.take() {
@@ -1210,9 +1244,13 @@ impl Scheduler {
             .await;
         }
 
+        for task_id in &task_ids {
+            self.discard_library(*task_id).await;
+        }
         if let Ok(tasks) = self.context.tasks.list_tasks(job_id, 0, 10_000).await {
             for task in tasks {
-                self.context.previews.cache().remove(task.id);
+                self.discard_finalize_plan(task.id).await;
+                self.context.previews.remove(task.id);
             }
         }
 
@@ -1565,6 +1603,23 @@ async fn run_task(run: TaskRun) -> TaskOutcome {
 
     match finalizer.finalize(request).await {
         Ok(entry) => {
+            let stop = stop_reason.load(Ordering::SeqCst);
+            let cancel_requested =
+                stop == STOP_CANCEL || (stop == STOP_NONE && cancel.is_cancelled());
+            let job_exists = context
+                .store
+                .get_job(task.job_id)
+                .await
+                .ok()
+                .flatten()
+                .is_some();
+            if cancel_requested || !job_exists {
+                discard_entry(&context, &entry).await;
+                return stop_task(&context, &task, TaskState::Canceled, &staging).await;
+            }
+            // A pause or shutdown requested while finalization was running is
+            // deferred: the files are already moved and recorded, so the task
+            // completes instead of parking with a duplicate on resume.
             context.logger.log(
                 LogEntry::new(LogLevel::Info, "scheduler", "task completed")
                     .field("task_id", task.id.to_string())
@@ -1583,6 +1638,11 @@ async fn run_task(run: TaskRun) -> TaskOutcome {
             TaskOutcome::Completed { downloaded, total }
         }
         Err(error) => {
+            let stop = stop_reason.load(Ordering::SeqCst);
+            if stop == STOP_CANCEL {
+                discard_plan(&context, task.id).await;
+                return stop_task(&context, &task, TaskState::Canceled, &staging).await;
+            }
             context.logger.log(
                 LogEntry::new(LogLevel::Warn, "scheduler", "finalize failed")
                     .field("task_id", task.id.to_string())
@@ -1615,6 +1675,47 @@ async fn run_task(run: TaskRun) -> TaskOutcome {
 
 fn sink_item_count(job: &watermelon_domain::Job) -> u32 {
     job.manifest_total.min(u32::MAX as u64) as u32
+}
+
+/// Discards a pending finalization journal and every target it already moved.
+///
+/// Removing a task, cancelling it while finalization runs or losing the job
+/// must not leave renamed files without a library row. Targets recorded by the
+/// journal are owned by this task, so they are moved to the recycle bin before
+/// the plan is dropped.
+async fn discard_plan(context: &CoreContext, task_id: TaskId) {
+    let Ok(Some(plan)) = context.finalize_store.load_plan(task_id).await else {
+        return;
+    };
+    for item in &plan.moves {
+        if context.fs.exists(&item.target).await {
+            if let Err(error) = context.shell.trash(&item.target) {
+                context.logger.log(
+                    LogEntry::new(LogLevel::Warn, "scheduler", "file removal failed")
+                        .field("path", item.target.to_string_lossy().to_string())
+                        .field("error", error),
+                );
+            }
+        }
+    }
+    let _ = context.finalize_store.delete_plan(task_id).await;
+}
+
+/// Trashes the artifacts of a finalized entry and removes its library record.
+async fn discard_entry(context: &CoreContext, entry: &LibraryEntry) {
+    for artifact in &entry.artifacts {
+        if let Ok(Some(root)) = context.output_roots.get(artifact.root_id).await {
+            let path = root.path.join(artifact.relative_path.to_path_buf());
+            if let Err(error) = context.shell.trash(&path) {
+                context.logger.log(
+                    LogEntry::new(LogLevel::Warn, "scheduler", "file removal failed")
+                        .field("path", path.to_string_lossy().to_string())
+                        .field("error", error),
+                );
+            }
+        }
+    }
+    let _ = context.library.delete(entry.id).await;
 }
 
 /// Staging directory of one task.

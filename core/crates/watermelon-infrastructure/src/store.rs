@@ -464,11 +464,11 @@ impl TaskStore for SqliteStore {
 
     async fn recent_tasks(&self, limit: u32) -> Result<Vec<Task>, StoreError> {
         let connection = self.db.lock()?;
-        // Tasks of one job are materialized together, so they share a creation
-        // timestamp. The job id and the item index make the order stable: the
-        // newest job first, its items in playlist order.
+        // Tasks of one job are materialized in bounded batches, so their own
+        // creation timestamps can differ. The job creation time orders jobs and
+        // the item index keeps every playlist in its original order.
         let sql = format!(
-            "SELECT {TASK_COLUMNS} FROM tasks ORDER BY created_at DESC, job_id DESC, idx ASC LIMIT ?1"
+            "SELECT {TASK_COLUMNS} FROM tasks ORDER BY (SELECT created_at FROM jobs WHERE jobs.id = tasks.job_id) DESC, tasks.job_id DESC, tasks.idx ASC LIMIT ?1"
         );
         let mut statement = connection.prepare(&sql).map_err(db_error)?;
         let rows = statement
@@ -556,6 +556,24 @@ impl TaskStore for SqliteStore {
             .query_row(&sql, params_from_iter(values), |row| row.get(0))
             .map_err(db_error)?;
         Ok(count as u64)
+    }
+
+    async fn finished_task_states(&self) -> Result<Vec<(TaskId, JobId, bool)>, StoreError> {
+        let connection = self.db.lock()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT id, job_id, state FROM tasks WHERE state IN ('completed','skipped','failed')",
+            )
+            .map_err(db_error)?;
+        let rows = statement
+            .query_map([], |row| {
+                let task: TaskId = parse_id(row.get(0)?)?;
+                let job: JobId = parse_id(row.get(1)?)?;
+                let state: String = row.get(2)?;
+                Ok((task, job, state == "failed"))
+            })
+            .map_err(db_error)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)
     }
 }
 

@@ -158,6 +158,10 @@ fn build_client(
         let bypass = settings.proxy.bypass.join(",");
         proxy = proxy.no_proxy(reqwest::NoProxy::from_string(&bypass));
         builder = builder.proxy(proxy);
+    } else {
+        // A disabled proxy must mean a direct connection, not whatever system
+        // proxy the environment may configure.
+        builder = builder.no_proxy();
     }
 
     builder.build().map_err(|error| HttpError::Request {
@@ -228,7 +232,10 @@ impl HttpClient for ReqwestHttpClient {
             });
         }
 
-        if let Some(parent) = destination.parent() {
+        let mut partial = destination.as_os_str().to_os_string();
+        partial.push(".part");
+        let partial = std::path::PathBuf::from(partial);
+        if let Some(parent) = partial.parent() {
             tokio::fs::create_dir_all(parent)
                 .await
                 .map_err(|error| HttpError::Io {
@@ -236,40 +243,65 @@ impl HttpClient for ReqwestHttpClient {
                     message: error.to_string(),
                 })?;
         }
-        let mut file = tokio::fs::File::create(destination)
+        let mut file = tokio::fs::File::create(&partial)
             .await
             .map_err(|error| HttpError::Io {
-                path: destination.to_string_lossy().to_string(),
+                path: partial.to_string_lossy().to_string(),
                 message: error.to_string(),
             })?;
 
-        let mut written: u64 = 0;
-        let mut stream = response.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|error| HttpError::Request {
-                url: url.to_string(),
-                message: error.to_string(),
-            })?;
-            written += chunk.len() as u64;
-            if written > max_bytes {
-                return Err(HttpError::TooLarge {
+        let outcome: Result<u64, HttpError> = async {
+            let mut written: u64 = 0;
+            let mut stream = response.bytes_stream();
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(|error| HttpError::Request {
                     url: url.to_string(),
-                });
-            }
-            file.write_all(&chunk)
-                .await
-                .map_err(|error| HttpError::Io {
-                    path: destination.to_string_lossy().to_string(),
                     message: error.to_string(),
                 })?;
-            if let Some(callback) = &progress {
-                callback(written, total);
+                written += chunk.len() as u64;
+                if written > max_bytes {
+                    return Err(HttpError::TooLarge {
+                        url: url.to_string(),
+                    });
+                }
+                file.write_all(&chunk)
+                    .await
+                    .map_err(|error| HttpError::Io {
+                        path: partial.to_string_lossy().to_string(),
+                        message: error.to_string(),
+                    })?;
+                if let Some(callback) = &progress {
+                    callback(written, total);
+                }
             }
+            Ok(written)
         }
-        file.flush().await.map_err(|error| HttpError::Io {
-            path: destination.to_string_lossy().to_string(),
-            message: error.to_string(),
-        })?;
+        .await;
+
+        let written = match outcome {
+            Ok(written) => written,
+            Err(error) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(&partial).await;
+                return Err(error);
+            }
+        };
+        if let Err(error) = file.flush().await {
+            drop(file);
+            let _ = tokio::fs::remove_file(&partial).await;
+            return Err(HttpError::Io {
+                path: partial.to_string_lossy().to_string(),
+                message: error.to_string(),
+            });
+        }
+        drop(file);
+        if let Err(error) = tokio::fs::rename(&partial, destination).await {
+            let _ = tokio::fs::remove_file(&partial).await;
+            return Err(HttpError::Io {
+                path: destination.to_string_lossy().to_string(),
+                message: error.to_string(),
+            });
+        }
         Ok(written)
     }
 }

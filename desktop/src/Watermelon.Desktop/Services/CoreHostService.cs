@@ -63,8 +63,14 @@ public sealed class CoreHostService : IAsyncDisposable
     {
         // Drop the old subscription before a new connection is stored. Otherwise
         // a stale client would keep raising events into the same window.
-        DetachClient();
-        var client = await _host.ConnectAsync(cancellationToken).ConfigureAwait(false);
+        var previous = DetachClient();
+        var client = previous is null
+            ? await _host.ConnectAsync(cancellationToken).ConfigureAwait(false)
+            : await _host.ReconnectAsync(cancellationToken).ConfigureAwait(false);
+        if (previous is not null)
+        {
+            await previous.DisposeAsync().ConfigureAwait(false);
+        }
         client.EventReceived += OnEvent;
         client.Disconnected += OnDisconnected;
         _client = client;
@@ -134,7 +140,11 @@ public sealed class CoreHostService : IAsyncDisposable
             while (!reconnect.IsCancellationRequested)
             {
                 await Task.Delay(ReconnectDelay, reconnect.Token).ConfigureAwait(false);
-                DetachClient();
+                var previous = DetachClient();
+                if (previous is not null)
+                {
+                    await previous.DisposeAsync().ConfigureAwait(false);
+                }
                 try
                 {
                     await _host.ReconnectAsync(reconnect.Token).ConfigureAwait(false);
@@ -170,15 +180,17 @@ public sealed class CoreHostService : IAsyncDisposable
         }
     }
 
-    private void DetachClient()
+    private CoreConnection? DetachClient()
     {
-        if (_client is null)
+        var client = _client;
+        if (client is null)
         {
-            return;
+            return null;
         }
-        _client.EventReceived -= OnEvent;
-        _client.Disconnected -= OnDisconnected;
+        client.EventReceived -= OnEvent;
+        client.Disconnected -= OnDisconnected;
         _client = null;
+        return client;
     }
 
     public async Task<SnapshotDto> RefreshSnapshotAsync(CancellationToken cancellationToken)
@@ -232,7 +244,11 @@ public sealed class CoreHostService : IAsyncDisposable
         _shuttingDown = true;
         _reconnect?.Cancel();
         await _host.ShutdownAsync(CancellationToken.None).ConfigureAwait(false);
-        DetachClient();
+        var previous = DetachClient();
+        if (previous is not null)
+        {
+            await previous.DisposeAsync().ConfigureAwait(false);
+        }
     }
 
     public async ValueTask DisposeAsync()
@@ -241,7 +257,11 @@ public sealed class CoreHostService : IAsyncDisposable
         _lifetime.Cancel();
         _reconnect?.Cancel();
         _reconnect?.Dispose();
-        DetachClient();
+        var previous = DetachClient();
+        if (previous is not null)
+        {
+            await previous.DisposeAsync().ConfigureAwait(false);
+        }
         await _host.DisposeAsync().ConfigureAwait(false);
         _lifetime.Dispose();
     }

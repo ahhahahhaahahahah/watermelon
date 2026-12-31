@@ -718,10 +718,6 @@ impl ApiService {
             Ok(id) => id,
             Err(_) => return Self::error("request.invalid_id", "probe id is malformed"),
         };
-        let Some(session) = self.probes.take(probe_id).await else {
-            return Self::error("probe.not_found", "probe session expired or does not exist");
-        };
-
         let options = match payload.options.as_ref() {
             Some(dto) => match mapping::options_from_dto(dto) {
                 Ok(options) => Some(options),
@@ -729,10 +725,13 @@ impl ApiService {
             },
             None => None,
         };
+        let Some(session) = self.probes.take(probe_id).await else {
+            return Self::error("probe.not_found", "probe session expired or does not exist");
+        };
         match create_job_from_probe(
             &self.context,
             &self.scheduler,
-            session,
+            &session,
             &payload.profile_id,
             options,
             &payload.title,
@@ -753,7 +752,10 @@ impl ApiService {
                     progress.as_ref(),
                 )))
             }
-            Err((code, message)) => Self::error(&code, message),
+            Err((code, message)) => {
+                self.probes.restore(session).await;
+                Self::error(&code, message)
+            }
         }
     }
 
@@ -952,7 +954,10 @@ impl ApiService {
         if let Err(error) = settings.validate() {
             return Self::error(error.code(), error.to_string());
         }
-        if patch.proxy.is_some() {
+        if patch.proxy.is_some()
+            || payload.clear_proxy_password
+            || !payload.proxy_password.is_empty()
+        {
             let password = if payload.clear_proxy_password {
                 ProxyPasswordUpdate::Clear
             } else if payload.proxy_password.is_empty() {
@@ -1048,35 +1053,34 @@ impl ApiService {
         let context = self.context.clone();
         let cancel = self.shutdown.clone();
         let events = context.events.clone();
-        tokio::spawn(async move {
-            let sink_events = events.clone();
-            let progress: watermelon_toolchain::ProgressSink =
-                Arc::new(move |step| sink_events.publish(services::install_progress_event(step)));
-            match services::install_toolchain(&context, progress, cancel).await {
-                Ok(outcome) => {
-                    context.logger.log(
-                        LogEntry::new(LogLevel::Info, "toolchain", "toolchain installed")
-                            .field("set_id", outcome.record.set_id),
-                    );
-                }
-                Err(error) => {
-                    context.logger.log(
-                        LogEntry::new(LogLevel::Error, "toolchain", "toolchain install failed")
-                            .field("error", error.clone()),
-                    );
-                    events.publish(CoreEvent::ToolchainInstallProgress {
-                        stage: "failed".to_string(),
-                        component: String::new(),
-                        downloaded: 0,
-                        total: 0,
-                        has_total: false,
-                        set_id: String::new(),
-                        error: Some(error),
-                    });
-                }
+        let sink_events = events.clone();
+        let progress: watermelon_toolchain::ProgressSink =
+            Arc::new(move |step| sink_events.publish(services::install_progress_event(step)));
+        match services::install_toolchain(&context, progress, cancel).await {
+            Ok(outcome) => {
+                context.logger.log(
+                    LogEntry::new(LogLevel::Info, "toolchain", "toolchain installed")
+                        .field("set_id", outcome.record.set_id),
+                );
+                Self::ok(response::Kind::Tools(self.toolchain_list().await))
             }
-        });
-        Self::empty()
+            Err(error) => {
+                context.logger.log(
+                    LogEntry::new(LogLevel::Error, "toolchain", "toolchain install failed")
+                        .field("error", error.clone()),
+                );
+                events.publish(CoreEvent::ToolchainInstallProgress {
+                    stage: "failed".to_string(),
+                    component: String::new(),
+                    downloaded: 0,
+                    total: 0,
+                    has_total: false,
+                    set_id: String::new(),
+                    error: Some(error.clone()),
+                });
+                Self::error("toolchain.install", error)
+            }
+        }
     }
 
     async fn tools_remove(&self, set_id: &str) -> Response {
@@ -1430,26 +1434,41 @@ impl ApiService {
         if !payload.request_id.is_empty() {
             let mut requests = self.quick_requests.lock().await;
             if let Some(state) = requests.get(&payload.request_id).copied() {
-                return match state {
+                match state {
                     QuickState::Starting => {
-                        Self::ok(response::Kind::QuickDownload(QuickDownloadStartedDto {
+                        return Self::ok(response::Kind::QuickDownload(QuickDownloadStartedDto {
                             probe_id: String::new(),
                             job_id: String::new(),
-                        }))
+                        }));
                     }
                     QuickState::Probe(probe_id) => {
-                        Self::ok(response::Kind::QuickDownload(QuickDownloadStartedDto {
+                        return Self::ok(response::Kind::QuickDownload(QuickDownloadStartedDto {
                             probe_id: probe_id.to_string(),
                             job_id: String::new(),
-                        }))
+                        }));
                     }
                     QuickState::Job(job_id) => {
-                        Self::ok(response::Kind::QuickDownload(QuickDownloadStartedDto {
-                            probe_id: String::new(),
-                            job_id: job_id.to_string(),
-                        }))
+                        if self
+                            .context
+                            .store
+                            .get_job(job_id)
+                            .await
+                            .ok()
+                            .flatten()
+                            .is_some()
+                        {
+                            return Self::ok(response::Kind::QuickDownload(
+                                QuickDownloadStartedDto {
+                                    probe_id: String::new(),
+                                    job_id: job_id.to_string(),
+                                },
+                            ));
+                        }
+                        // The card was removed. The old id must not suppress a
+                        // fresh download of the same link.
+                        requests.remove(&payload.request_id);
                     }
-                };
+                }
             }
             // Reserve the key before the probe starts. A second request with the
             // same id must not start a second probe while the first one is still
@@ -1499,7 +1518,7 @@ impl ApiService {
                     match create_job_from_probe(
                         &context,
                         &scheduler,
-                        session,
+                        &session,
                         "",
                         Some(options),
                         "",
@@ -1594,7 +1613,7 @@ fn quick_download_options(settings: &AppSettings) -> DownloadOptions {
 async fn create_job_from_probe(
     context: &Arc<CoreContext>,
     scheduler: &mpsc::Sender<SchedulerCommand>,
-    session: ProbeSession,
+    session: &ProbeSession,
     profile_id: &str,
     options: Option<DownloadOptions>,
     title: &str,

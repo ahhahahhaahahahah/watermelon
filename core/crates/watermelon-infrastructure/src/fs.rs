@@ -123,12 +123,14 @@ impl FileSystem for StdFileSystem {
         if let Some(parent) = path.parent() {
             self.create_dir_all(parent).await?;
         }
-        let temporary = path.with_extension(format!(
-            "{}.tmp",
-            path.extension()
-                .map(|value| value.to_string_lossy().to_string())
-                .unwrap_or_else(|| "file".to_string())
-        ));
+        let temporary = match path.file_name() {
+            Some(name) => {
+                let mut name = name.to_os_string();
+                name.push(".tmp");
+                path.with_file_name(name)
+            }
+            None => path.with_extension("tmp"),
+        };
         tokio::fs::write(extended(&temporary), bytes)
             .await
             .map_err(|error| io_error(&temporary, error))?;

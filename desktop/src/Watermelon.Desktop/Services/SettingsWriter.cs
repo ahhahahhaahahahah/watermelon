@@ -23,7 +23,7 @@ public sealed class SettingsWriter : IDisposable
     private readonly Func<Task> _reload;
     private readonly SemaphoreSlim _persist = new(1, 1);
     private int _version;
-    private bool _disposed;
+    private int _disposed;
 
     public SettingsWriter(
         CoreHostService host,
@@ -43,7 +43,7 @@ public sealed class SettingsWriter : IDisposable
         string proxyPassword = "",
         bool clearProxyPassword = false)
     {
-        if (_disposed)
+        if (Volatile.Read(ref _disposed) != 0)
         {
             return false;
         }
@@ -53,6 +53,10 @@ public sealed class SettingsWriter : IDisposable
         {
             await _persist.WaitAsync();
             acquired = true;
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return false;
+            }
             // The generation follows the execution order. A patch that waits
             // behind another one must be the newest only when it actually runs.
             version = Interlocked.Increment(ref _version);
@@ -60,7 +64,8 @@ public sealed class SettingsWriter : IDisposable
                 await _host.CallAsync(
                     Requests.SettingsPatch(patch, proxyPassword, clearProxyPassword),
                     CancellationToken.None));
-            if (version == Volatile.Read(ref _version)
+            if (Volatile.Read(ref _disposed) == 0
+                && version == Volatile.Read(ref _version)
                 && response.KindCase == Response.KindOneofCase.Settings)
             {
                 await Dispatcher.UIThread.InvokeAsync(() => _apply(response.Settings));
@@ -75,7 +80,9 @@ public sealed class SettingsWriter : IDisposable
         {
             // A stale failure must not reload the page over a newer patch that
             // is already waiting for its turn.
-            if (version != 0 && version == Volatile.Read(ref _version))
+            if (Volatile.Read(ref _disposed) == 0
+                && version != 0
+                && version == Volatile.Read(ref _version))
             {
                 await Dispatcher.UIThread.InvokeAsync(() => _report(error));
                 await _reload();
@@ -84,7 +91,7 @@ public sealed class SettingsWriter : IDisposable
         }
         finally
         {
-            if (acquired && !_disposed)
+            if (acquired && Volatile.Read(ref _disposed) == 0)
             {
                 _persist.Release();
             }
@@ -93,7 +100,10 @@ public sealed class SettingsWriter : IDisposable
 
     public void Dispose()
     {
-        _disposed = true;
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
         _persist.Dispose();
     }
 }

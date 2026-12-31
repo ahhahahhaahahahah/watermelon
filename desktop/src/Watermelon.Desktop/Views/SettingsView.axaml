@@ -6,8 +6,8 @@
              x:Class="Watermelon.Desktop.Views.SettingsView"
              x:DataType="vm:SettingsViewModel">
 
-  <ScrollViewer>
-    <StackPanel Margin="24,20" Spacing="16" MaxWidth="860" HorizontalAlignment="Stretch">
+  <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+    <StackPanel Margin="24,20" Spacing="16" MaxWidth="860" HorizontalAlignment="Center">
 
       <!-- The way back sits on the left. The shell has no header of its own, so
            this arrow is the only visible control that leaves the page; the back
@@ -73,13 +73,20 @@
             <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
               <TextBox Grid.Column="0" Text="{Binding ProxyUsername, UpdateSourceTrigger=LostFocus}"
                        PlaceholderText="{loc:Loc settings.proxy_username}" />
-              <TextBox Grid.Column="1" Text="{Binding ProxyPassword, UpdateSourceTrigger=LostFocus}"
+              <TextBox Grid.Column="1" Text="{Binding ProxyPassword, UpdateSourceTrigger=PropertyChanged}"
                        PasswordChar="•"
                        PlaceholderText="{loc:Loc settings.proxy_password}" />
             </Grid>
-            <CheckBox Content="{loc:Loc settings.proxy_clear}"
-                      IsChecked="{Binding ClearProxyPassword}"
-                      IsVisible="{Binding ProxyHasPassword}" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Button Command="{Binding SaveProxyPasswordCommand}"
+                      IsEnabled="{Binding ProxyPassword, Converter={StaticResource NotEmpty}}">
+                <TextBlock Text="{loc:Loc settings.proxy_save}" />
+              </Button>
+              <Button Command="{Binding ClearProxyPasswordCommand}"
+                      IsVisible="{Binding ProxyHasPassword}">
+                <TextBlock Text="{loc:Loc settings.proxy_clear}" />
+              </Button>
+            </StackPanel>
             <TextBox Text="{Binding ProxyBypass, UpdateSourceTrigger=LostFocus}"
                      PlaceholderText="{loc:Loc settings.proxy_bypass}" />
             <TextBox Text="{Binding Impersonate, UpdateSourceTrigger=LostFocus}"
